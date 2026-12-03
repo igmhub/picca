@@ -281,7 +281,7 @@ ignore-imports=yes
 
 # Minimum lines number of a similarity.
 #min-similarity-lines=5
-min-similarity-lines=9
+min-similarity-lines=15
 
 
 [BASIC]
