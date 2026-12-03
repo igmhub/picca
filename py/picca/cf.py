@@ -1239,6 +1239,62 @@ def compute_metal_dmat(healpixs, abs_igm1="LYA", abs_igm2="SiIII(1207)"):
     )
 
 
+@njit(cache=True)
+def compute_xi_1d_pairs(
+    row_bins,
+    row_weighted_delta,
+    row_weights,
+    column_bins,
+    column_weighted_delta,
+    column_weights,
+    numerator,
+    weight_sum,
+    count,
+    num_bins,
+):
+    """Accumulate all pixel pairs of two forests in the 1D wavelength-pair table.
+
+    Every ordered pair (i, j), with pixel i from the row forest and pixel j from
+    the column forest, is added to the flattened bin
+    ``row_bins[i] * num_bins + column_bins[j]``. Pairs are summed one by one, so
+    several pixels of the same forest falling in one wavelength bin (e.g. for
+    linear-wavelength pixels in log-wavelength bins) are all accumulated, and no
+    dense pixel-pair temporaries are allocated. For the autocorrelation, pass the
+    same forest as rows and columns.
+
+    Parameters
+    ----------
+    row_bins : ndarray of int, shape (n_row,)
+        Wavelength bin of each pixel of the row forest; repeated bins are allowed.
+    row_weighted_delta : ndarray of float, shape (n_row,)
+        Weight times delta for each pixel of the row forest.
+    row_weights : ndarray of float, shape (n_row,)
+        Weight of each pixel of the row forest.
+    column_bins : ndarray of int, shape (n_column,)
+        Wavelength bin of each pixel of the column forest.
+    column_weighted_delta : ndarray of float, shape (n_column,)
+        Weight times delta for each pixel of the column forest.
+    column_weights : ndarray of float, shape (n_column,)
+        Weight of each pixel of the column forest.
+    numerator : ndarray of float, shape (num_bins**2,)
+        Sum of weighted delta products, updated in place.
+    weight_sum : ndarray of float, shape (num_bins**2,)
+        Sum of pair weights, updated in place.
+    count : ndarray of int64, shape (num_bins**2,)
+        Number of pairs with positive weight, updated in place.
+    num_bins : int
+        Number of wavelength bins.
+    """
+    for i in range(row_bins.size):
+        row_offset = row_bins[i] * num_bins
+        for j in range(column_bins.size):
+            index = row_offset + column_bins[j]
+            pair_weight = row_weights[i] * column_weights[j]
+            numerator[index] += row_weighted_delta[i] * column_weighted_delta[j]
+            weight_sum[index] += pair_weight
+            count[index] += pair_weight > 0.0
+
+
 def compute_xi_1d(healpix):
     """Computes the 1D autocorrelation from deltas from the same forest
 
@@ -1268,12 +1324,20 @@ def compute_xi_1d(healpix):
         bins = (
             (delta.log_lambda[select] - log_lambda_min) / delta_log_lambda + 0.5
         ).astype(int)
-        bins = bins + num_pixels * bins[:, None]
         delta_times_weight = delta.weights[select] * delta.delta[select]
         weights = delta.weights[select]
-        xi1d[bins] += delta_times_weight * delta_times_weight[:, None]
-        weights1d[bins] += weights * weights[:, None]
-        num_pairs1d[bins] += (weights * weights[:, None] > 0.0).astype(int)
+        compute_xi_1d_pairs(
+            bins,
+            delta_times_weight,
+            weights,
+            bins,
+            delta_times_weight,
+            weights,
+            xi1d,
+            weights1d,
+            num_pairs1d,
+            num_pixels,
+        )
 
     w = weights1d > 0
     xi1d[w] /= weights1d[w]
@@ -1320,12 +1384,22 @@ def compute_xi_1d_cross(healpix):
             bins2 = (
                 (delta2.log_lambda[select2] - log_lambda_min) / delta_log_lambda + 0.5
             ).astype(int)
-            bins = bins1 + num_pixels * bins2[:, None]
             delta_times_weight2 = delta2.weights[select2] * delta2.delta[select2]
             weights2 = delta2.weights[select2]
-            xi1d[bins] += delta_times_weight1 * delta_times_weight2[:, None]
-            weights1d[bins] += weights1 * weights2[:, None]
-            num_pairs1d[bins] += (weights1 * weights2[:, None] > 0.0).astype(int)
+            # Rows are wavelength bins of the second forest and columns those of
+            # the first, as in the original flattened index bins1 + num_pixels * bins2.
+            compute_xi_1d_pairs(
+                bins2,
+                delta_times_weight2,
+                weights2,
+                bins1,
+                delta_times_weight1,
+                weights1,
+                xi1d,
+                weights1d,
+                num_pairs1d,
+                num_pixels,
+            )
 
     w = weights1d > 0
     xi1d[w] /= weights1d[w]
