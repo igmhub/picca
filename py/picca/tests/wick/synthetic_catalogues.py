@@ -197,3 +197,38 @@ def variant_builder(blocks, calls=None):
         return {"base": block, "scaled": 1.3 * block + 0.5 * np.eye(len(block))}
 
     return builder
+
+
+def picca_rebin_matrix(log_lambda, weight, factor=3):
+    """Linear operator of the picca delta rebinning, applied to native unit vectors.
+
+    :meth:`picca.data.Delta.rebin` replaces the deltas in each wider wavelength bin by
+    their weighted mean. At fixed weights this is linear in the deltas, so its matrix
+    is obtained by rebinning the native unit vectors with picca's own code.
+
+    Parameters
+    ----------
+    log_lambda, weight : ndarray, shape (n_native,)
+        Native log10 wavelengths (0.8 Angstrom linear grid) and native weights.
+    factor : int, default=3
+        Rebin factor.
+
+    Returns
+    -------
+    matrix : ndarray, shape (n_rebinned, n_native)
+        Rebinned deltas are ``matrix @ native_deltas``.
+    rebinned_log_lambda, rebinned_weight : ndarray, shape (n_rebinned,)
+        Bin-centre log10 wavelengths and summed native weights of the retained bins.
+    """
+    from picca.data import Delta
+
+    columns = []
+    for unit in np.eye(len(log_lambda)):
+        # Only the attributes used by Delta.rebin are set.
+        delta = Delta.__new__(Delta)
+        delta.log_lambda = np.asarray(log_lambda, dtype=float).copy()
+        delta.weights = np.asarray(weight, dtype=float).copy()
+        delta.delta = unit.copy()
+        delta.rebin(factor)
+        columns.append(delta.delta)
+    return np.column_stack(columns), delta.log_lambda, delta.weights

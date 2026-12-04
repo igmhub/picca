@@ -15,10 +15,24 @@ pixel_pair_kernels
     Numba kernels of the pixel-pair geometry and of the exact contractions.
 exact_covariance
     Exact leading terms on small patches; definition of the terms and test reference.
+xi1d_covariance
+    Same-forest pixel covariance from the ``picca_cf1d`` tables.
+catalogues
+    Conversion of picca deltas and quasars; sky ordering of the forests.
+leading_terms
+    Sparse kernels, S_f cache and serial/MPI drivers of the leading terms.
+mpi_utils
+    MPI helpers (optional ``mpi4py``).
 
 This ``__init__`` imports numba (through the kernels) but never ``mpi4py``.
 """
 
+from .catalogues import (
+    forests_from_deltas,
+    projection_orders,
+    quasars_from_objects,
+    sky_order,
+)
 from .continuum_projection import projection_matrix
 from .estimator_geometry import (
     Binning,
@@ -36,6 +50,7 @@ from .exact_covariance import (
     auto_covariance,
     cross_covariance,
 )
+from .xi1d_covariance import Xi1DCovariance
 
 __all__ = [
     "AUTO_TERMS",
@@ -45,10 +60,15 @@ __all__ = [
     "Forest",
     "Quasar",
     "SkyNeighbours",
+    "Xi1DCovariance",
     "auto_covariance",
     "cross_covariance",
     "cross_design",
     "estimator_edges",
+    "forests_from_deltas",
     "pair_bins",
     "projection_matrix",
+    "projection_orders",
+    "quasars_from_objects",
+    "sky_order",
 ]
