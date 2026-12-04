@@ -31,6 +31,7 @@ continuum projection.
 import numpy as np
 
 from .estimator_geometry import cross_design, estimator_edges
+from .mpi_utils import allreduce_in_slices
 from .pixel_pair_kernels import accumulate_auto_columns, accumulate_cross
 
 AUTO_TERMS = ("T1", "T2", "T3")
@@ -106,7 +107,8 @@ def normalize_numerators(numerators, weights, comm, return_numerators=False):
     Parameters
     ----------
     numerators : dict of str to ndarray of float, shape (n_bin, n_bin)
-        Rank-local unnormalized term accumulators; modified in place.
+        Rank-local unnormalized term accumulators; reduced and normalized in place
+        (C-contiguous arrays).
     weights : ndarray of float, shape (n_bin,)
         Estimator normalization W_A, identical on every rank.
     comm : mpi4py communicator or None
@@ -123,11 +125,9 @@ def normalize_numerators(numerators, weights, comm, return_numerators=False):
         empty bins are NaN. With ``return_numerators``, only ``numerators``,
         ``weights`` and ``valid_bins``; empty-bin numerators are zero.
     """
-    if comm is not None:
-        from mpi4py import MPI
-
-        for array in numerators.values():
-            comm.Allreduce(MPI.IN_PLACE, array, op=MPI.SUM)
+    # Sum over ranks in bounded slices (see picca.wick.mpi_utils.allreduce_in_slices).
+    for array in numerators.values():
+        allreduce_in_slices(array, comm)
     if return_numerators:
         return {
             "numerators": numerators,
@@ -135,11 +135,13 @@ def normalize_numerators(numerators, weights, comm, return_numerators=False):
             "valid_bins": weights > 0,
         }
 
+    # Normalize in place: no second n_bin x n_bin copy of every term per rank.
     denominator = weights[:, None] * weights[None, :]
-    for name, array in numerators.items():
-        numerators[name] = np.divide(
-            array, denominator, out=np.full_like(array, np.nan), where=denominator > 0
-        )
+    populated = denominator > 0
+    for array in numerators.values():
+        np.divide(array, denominator, out=array, where=populated)
+        array[~populated] = np.nan
+    del denominator, populated
     return {
         "terms": numerators,
         "weights": weights,

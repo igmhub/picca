@@ -1,7 +1,7 @@
 """Process and MPI utilities of the Wick covariance drivers.
 
-Fail-fast collective calls, deterministic cost-balanced work assignment, reduction of
-per-HEALPix-pixel accumulators and monitoring of the anonymous resident memory. ``mpi4py`` is imported
+Fail-fast collective calls, deterministic cost-balanced work assignment, bounded-memory
+reductions of large and per-HEALPix-pixel accumulators and monitoring of the anonymous resident memory. ``mpi4py`` is imported
 only inside functions that perform a reduction with a communicator; every function
 accepts ``comm=None`` for serial use.
 """
@@ -35,6 +35,52 @@ def anonymous_memory_mb():
     except OSError:
         pass
     return float("nan")
+
+
+def allreduce_in_slices(array, comm, slice_mb=16.0):
+    """Sum an array over all MPI ranks, in place, in slices of bounded size.
+
+    A single in-place ``Allreduce`` of a large accumulator (for example the
+    n_bin x n_bin term numerators of the cross-correlation, 200 MB for 5000 bins)
+    makes the MPI library allocate temporary buffers of the same size on every
+    rank, which can exhaust the memory of a node with many ranks. Reducing
+    contiguous slices bounds these buffers.
+
+    Parameters
+    ----------
+    array : ndarray
+        C-contiguous array, identical in shape and dtype on every rank; replaced
+        by the element-wise sum over the ranks.
+    comm : mpi4py communicator or None
+        Communicator; None leaves the array unchanged (serial execution).
+    slice_mb : float, default=16.0
+        Maximum size of one reduced slice, in MiB.
+
+    Returns
+    -------
+    None
+
+    Raises
+    ------
+    ValueError
+        The array is not C-contiguous.
+
+    Notes
+    -----
+    The element-wise sums are the same as for a single reduction, but the MPI
+    library may choose a different reduction algorithm for smaller messages, so
+    the results can differ at the level of the floating-point round-off.
+    """
+    if comm is None:
+        return
+    if not array.flags.c_contiguous:
+        raise ValueError("allreduce_in_slices requires a C-contiguous array")
+    from mpi4py import MPI
+
+    flat = array.reshape(-1)
+    step = max(1, int(slice_mb * 1024**2) // flat.itemsize)
+    for start in range(0, flat.size, step):
+        comm.Allreduce(MPI.IN_PLACE, flat[start : start + step], op=MPI.SUM)
 
 
 def run_or_abort(function, comm, *args, **kwargs):

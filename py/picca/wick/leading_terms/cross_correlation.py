@@ -490,6 +490,9 @@ def leading_cross_covariance(forests, quasars, cache, binning, forest_range, qua
     statistics["peak_anonymous_mb"] = max(statistics["peak_anonymous_mb"], anonymous_memory_mb())
     statistics["pixels_touched"] = sorted(pixel_weights)
 
+    # The contraction workspace (4 n_bin^2 floats) is not needed by the reductions.
+    del workspace
+
     # Collective reductions in a fixed order: per-pixel arrays, weights, each variant.
     if pixels is not None:
         reduce_pixel_accumulators(pixel_weights, (binning.size,), comm,

@@ -65,3 +65,39 @@ def test_contiguous_cost_ranges_cover_catalogue():
     assert all(left[1] == right[0] for left, right in zip(ranges[:-1], ranges[1:]))
     loads = [costs[start:stop].sum() for start, stop in ranges]
     assert max(loads) < costs.sum() / 7 + costs.max()
+
+
+class TripleSumComm:
+    """Stand-in communicator of three ranks holding identical arrays.
+
+    ``Allreduce(IN_PLACE, buffer, op)`` multiplies the buffer by three, the sum
+    over three identical ranks, and records the size of every reduced message.
+    """
+
+    def __init__(self):
+        """Start with no recorded messages."""
+        self.sizes = []
+
+    def Allreduce(self, sendbuf, recvbuf, op=None):  # noqa: N802 (mpi4py name)
+        """Replace ``recvbuf`` by three times its value, in place."""
+        recvbuf *= 3
+        self.sizes.append(recvbuf.size)
+
+
+def test_allreduce_in_slices_covers_every_element():
+    """Every element is reduced exactly once, in messages of bounded size."""
+    pytest.importorskip("mpi4py")
+    from picca.wick.mpi_utils import allreduce_in_slices
+
+    array = np.arange(1000.0).reshape(40, 25)
+    expected = 3 * array
+    comm = TripleSumComm()
+    # 1e-3 MiB = 131 float64 per message.
+    allreduce_in_slices(array, comm, slice_mb=1e-3)
+    np.testing.assert_array_equal(array, expected)
+    assert max(comm.sizes) == 131 and sum(comm.sizes) == array.size
+
+    allreduce_in_slices(array, None)
+    np.testing.assert_array_equal(array, expected)
+    with pytest.raises(ValueError, match="contiguous"):
+        allreduce_in_slices(np.zeros((4, 4))[:, ::2], comm)
