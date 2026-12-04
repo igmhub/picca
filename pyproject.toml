@@ -52,6 +52,7 @@ picca = [
 "picca_cf.py" = "picca.bin.picca_cf:main"
 "picca_xcf.py" = "picca.bin.picca_xcf:main"
 "picca_export.py" = "picca.bin.picca_export:main"
+"picca_wick_leading.py" = "picca.wick.run_leading_terms:main"
 # Distortion
 "picca_dmat.py" = "picca.bin.picca_dmat:main"
 "picca_xdmat.py" = "picca.bin.picca_xdmat:main"
