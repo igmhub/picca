@@ -105,16 +105,23 @@ drivers run serially.
 picca_cf1d.py --in-dir deltas/ --out xi1d.fits.gz --rebin-factor 3 --dll 1.625e-4
 
 # Auto-correlation covariance (binning options as picca_cf)
-srun -n 64 picca_wick_leading.py --in-dir deltas/ --xi1d xi1d.fits.gz --rebin-factor 3 \
-    --rp-max 200 --rt-max 200 --np 50 --nt 50 --out wick_cf.fits
+srun -n 64 picca_wick_leading.py --in-dir deltas/ --xi1d xi1d.fits.gz --reproject \
+    --rebin-factor 3 --rp-max 200 --rt-max 200 --np 50 --nt 50 --out wick_cf.fits
 
 # Cross-correlation covariance (binning options as picca_xcf)
-srun -n 64 picca_wick_leading.py --in-dir deltas/ --drq catalogue.fits --mode desi \
-    --xi1d xi1d.fits.gz --rebin-factor 3 --out wick_xcf.fits
+srun -n 32 picca_wick_leading.py --in-dir deltas/ --drq catalogue.fits --mode desi \
+    --xi1d xi1d.fits.gz --reproject --rebin-factor 3 --memory-limit-mb 12000 --out wick_xcf.fits
 
 # Use it as the covariance of an exported correlation
 picca_export.py --data cf.fits.gz --dmat dmat.fits.gz --cov wick_cf.fits --out cf_exp.fits.gz
 ```
+
+**Use `--reproject`.** The measured deltas of each forest are projected with that forest's
+own weights, so the true pixel covariance has no power along its continuum modes. The
+survey-averaged Xi1D blocks do not satisfy this, and without reprojection the covariance can be
+indefinite (see *Same-forest covariance*). Reprojection leaves blocks that already satisfy the
+constraint unchanged. It does not correct the other limitations of the Xi1D approximation. The
+default is off, for reproducibility with earlier results; the tool prints a warning when it is off.
 
 The reader, cosmology and weight options are those of `picca_cf` / `picca_xcf`. Some of their
 options are not reproduced: pair redshift cuts, redshift-error cuts, r–μ binning, unfolded

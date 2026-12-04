@@ -80,7 +80,8 @@ def parse_arguments(cmdargs=None):
     parser.add_argument("--xi1d", type=Path, required=True,
                         help="picca_cf1d output with the same deltas and rebin factor")
     parser.add_argument("--reproject", action="store_true",
-                        help="Apply each forest's continuum projection to its Xi1D block")
+                        help="Apply each forest's continuum projection to its Xi1D block "
+                             "(recommended; see picca/wick/README.md)")
 
     parser.add_argument("--rp-min", type=float, default=None,
                         help="Min r-parallel [h^-1 Mpc]; default 0 (auto), -200 (cross)")
@@ -308,6 +309,10 @@ def compute(args, comm):
     # table; picca_cf1d writes it.
     import fitsio
 
+    if not args.reproject:
+        log("WARNING: Xi1D blocks are not reprojected (--reproject). The survey-averaged "
+            "blocks violate the continuum-projection constraints of individual forests, "
+            "and the covariance may be indefinite.")
     xi1d_header = fitsio.read_header(str(args.xi1d), ext="1DCOR")
     if "PROJ" not in xi1d_header:
         raise ValueError("Xi1D table without PROJ key; recompute it with picca_cf1d")
