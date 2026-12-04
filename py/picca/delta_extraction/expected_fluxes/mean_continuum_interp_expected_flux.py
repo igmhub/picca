@@ -273,8 +273,79 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
 
         super().compute_expected_flux(forests)
 
-    @staticmethod
-    def _remove_mean_cont_slope_1d(mean_cont, buffer_bins=0):
+    @classmethod
+    def _fit_mean_cont_slope_1d(cls, mean_cont, buffer_bins=0):
+        """Fit a linear slope to a 1D mean continuum.
+
+        Zeros (no coverage) can occur at either or both ends of the spectrum and
+        in internal gaps. Points with zero values and edge buffer points are excluded
+        when evaluating the slope.
+
+        Arguments
+        ---------
+        mean_cont: np.ndarray
+        1D mean continuum array along Forest.log_lambda_rest_frame_grid
+
+        buffer_bins: int - default=0
+        Number of bins to trim on each side of the region between the first and
+        last non-zero bins when fitting the slope.
+
+        Returns
+        -------
+        tuple or None
+        (mean_x, mean_y, slope, start, end) if fit succeeds, None otherwise.
+        """
+        if mean_cont.size < 2:
+            return None
+
+        # active region: from the first to the last covered (non-zero) bin.
+        # Uncovered bins can be at either or both ends (observed-frame limits)
+        # and inside the region (rest-frame masks); those inside are excluded
+        # from the fit below and stay 0 after the division.
+        nonzero = np.flatnonzero(mean_cont)
+        if nonzero.size == 0:
+            return None
+        start = int(nonzero[0])
+        end = int(nonzero[-1]) + 1
+
+        if end - start < 2:
+            return None
+
+        fit_start = start + buffer_bins
+        fit_end = end - buffer_bins
+
+        if fit_end - fit_start < 2:
+            fit_start = start
+            fit_end = end
+
+        cont_fit = mean_cont[fit_start:fit_end]
+        covered = cont_fit != 0
+        num_covered = np.count_nonzero(covered)
+        if num_covered < 2:
+            return None
+
+        if num_covered == cont_fit.size:
+            grid_fit = Forest.log_lambda_rest_frame_grid[fit_start:fit_end]
+        else:
+            grid_fit = Forest.log_lambda_rest_frame_grid[fit_start:fit_end][covered]
+            cont_fit = cont_fit[covered]
+
+        mean_x = np.mean(grid_fit)
+        mean_y = np.mean(cont_fit)
+        if mean_y == 0:
+            return None
+
+        dx = grid_fit - mean_x
+        denom = np.dot(dx, dx)
+        if denom == 0:
+            return None
+
+        slope = np.dot(dx, cont_fit) / denom
+
+        return mean_x, mean_y, slope, start, end
+
+    @classmethod
+    def _remove_mean_cont_slope_1d(cls, mean_cont, buffer_bins=0):
         """Remove the slope of a 1D mean continuum by dividing by a normalized linear fit.
 
         Zeros (no coverage) can occur at either or both ends of the spectrum and
@@ -295,48 +366,11 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
         np.ndarray
         1D mean continuum array with slope removed and zero values preserved
         """
-        if mean_cont.size < 2:
+        fit_res = cls._fit_mean_cont_slope_1d(mean_cont, buffer_bins)
+        if fit_res is None:
             return mean_cont.copy()
 
-        # active region: from the first to the last covered (non-zero) bin.
-        # Uncovered bins can be at either or both ends (observed-frame limits)
-        # and inside the region (rest-frame masks); those inside are excluded
-        # from the fit below and stay 0 after the division.
-        nonzero = np.flatnonzero(mean_cont)
-        if nonzero.size == 0:
-            return mean_cont.copy()
-        start = int(nonzero[0])
-        end = int(nonzero[-1]) + 1
-
-        if end - start < 2:
-            return mean_cont.copy()
-
-        fit_start = start + buffer_bins
-        fit_end = end - buffer_bins
-
-        if fit_end - fit_start < 2:
-            fit_start = start
-            fit_end = end
-
-        grid_fit = Forest.log_lambda_rest_frame_grid[fit_start:fit_end]
-        cont_fit = mean_cont[fit_start:fit_end]
-        covered = cont_fit != 0
-        if np.count_nonzero(covered) < 2:
-            return mean_cont.copy()
-        grid_fit = grid_fit[covered]
-        cont_fit = cont_fit[covered]
-
-        mean_x = np.mean(grid_fit)
-        mean_y = np.mean(cont_fit)
-        if mean_y == 0:
-            return mean_cont.copy()
-
-        dx = grid_fit - mean_x
-        denom = np.dot(dx, dx)
-        if denom == 0:
-            return mean_cont.copy()
-
-        slope = np.dot(dx, cont_fit) / denom
+        mean_x, mean_y, slope, start, end = fit_res
 
         grid_active = Forest.log_lambda_rest_frame_grid[start:end]
         norm_line = mean_y + slope * (grid_active - mean_x)
@@ -356,6 +390,115 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
 
         result = mean_cont.copy()
         result[start:end] /= norm_line
+        return result
+
+    @classmethod
+    def _fit_mean_cont_slope_2d(cls, mean_cont, buffer_bins=0):
+        """Fit linear slope parameters to a 2D mean continuum across z nodes.
+
+        Fits a slope to each spectrum (z node), then computes the global
+        mean_x, mean_y, and slope as the weighted averages across spectra,
+        weighted by the number of pixels in each spectrum's active region.
+
+        Arguments
+        ---------
+        mean_cont: np.ndarray
+        2D mean continuum array of shape (num_z, num_lambda) along
+        Forest.log_lambda_rest_frame_grid
+
+        buffer_bins: int - default=0
+        Number of bins to trim on each side of the active region when fitting the slope.
+
+        Returns
+        -------
+        tuple or None
+        (mean_x, mean_y, slope, starts, ends, weights) if at least one spectrum
+        can be fit, None otherwise.
+        """
+        num_z, num_lambda = mean_cont.shape
+        if num_z == 0 or num_lambda < 2:
+            return None
+
+        starts = np.zeros(num_z, dtype=int)
+        ends = np.zeros(num_z, dtype=int)
+        weights = np.zeros(num_z, dtype=float)
+        mean_xs = np.zeros(num_z, dtype=float)
+        mean_ys = np.zeros(num_z, dtype=float)
+        slopes = np.zeros(num_z, dtype=float)
+
+        for i in range(num_z):
+            fit_res = cls._fit_mean_cont_slope_1d(mean_cont[i], buffer_bins)
+            if fit_res is not None:
+                mean_xs[i], mean_ys[i], slopes[i], starts[i], ends[i] = fit_res
+                weights[i] = ends[i] - starts[i]
+
+        total_weight = np.sum(weights)
+        if total_weight == 0:
+            return None
+
+        mean_x = np.sum(weights * mean_xs) / total_weight
+        mean_y = np.sum(weights * mean_ys) / total_weight
+        slope = np.sum(weights * slopes) / total_weight
+
+        return mean_x, mean_y, slope, starts, ends, weights
+
+    @classmethod
+    def _remove_mean_cont_slope_2d(cls, mean_cont, buffer_bins=0):
+        """Remove the slope of a 2D mean continuum using a single norm_line.
+
+        Computes mean_x, mean_y, and slope as the weighted averages across spectra,
+        weighted by the number of pixels in the active region of each spectrum.
+        A single norm_line is constructed from these weighted averages and
+        used to normalize all z nodes.
+
+        Arguments
+        ---------
+        mean_cont: np.ndarray
+        2D mean continuum array along Forest.log_lambda_rest_frame_grid
+
+        buffer_bins: int - default=0
+        Number of bins to trim on each side of the active region when fitting the slope.
+
+        Returns
+        -------
+        np.ndarray
+        2D mean continuum array with slope removed and zero values preserved
+        """
+        if mean_cont.shape[0] == 0 or mean_cont.shape[1] < 2:
+            return mean_cont.copy()
+
+        fit_res = cls._fit_mean_cont_slope_2d(mean_cont, buffer_bins)
+        if fit_res is None:
+            return mean_cont.copy()
+
+        mean_x, mean_y, slope, starts, ends, weights = fit_res
+
+        valid_indices = np.flatnonzero(weights > 0)
+        global_start = int(np.min(starts[valid_indices]))
+        global_end = int(np.max(ends[valid_indices]))
+
+        grid = Forest.log_lambda_rest_frame_grid
+        norm_line = mean_y + slope * (grid - mean_x)
+        norm_line_active = norm_line[global_start:global_end]
+        min_norm = np.min(norm_line_active)
+        max_norm = np.max(norm_line_active)
+
+        # Guard against badly constrained mean continua: if the fitted line
+        # is not positive, or gets close to zero, over the covered region,
+        # dividing by it would amplify the noise and can make the iterations diverge.
+        # Leave the mean continuum unchanged in that case.
+        if mean_y <= 0 or min_norm <= MIN_NORM_LINE_FRACTION * mean_y:
+            logging.getLogger(__name__).warning(
+                "Mean continuum slope not removed: the fitted line is not "
+                "positive or too close to zero (mean %g, min %g, max %g). "
+                "This mean continuum is probably badly constrained.",
+                mean_y, min_norm, max_norm)
+            return mean_cont.copy()
+
+        result = mean_cont.copy()
+        for i in valid_indices:
+            result[i, starts[i]:ends[i]] /= norm_line[starts[i]:ends[i]]
+
         return result
 
     @classmethod
@@ -383,10 +526,7 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
             return cls._remove_mean_cont_slope_1d(mean_cont, buffer_bins)
 
         if mean_cont.ndim == 2:
-            result = np.empty_like(mean_cont)
-            for i in range(mean_cont.shape[0]):
-                result[i] = cls._remove_mean_cont_slope_1d(mean_cont[i], buffer_bins)
-            return result
+            return cls._remove_mean_cont_slope_2d(mean_cont, buffer_bins)
 
         raise ExpectedFluxError(
             f"Invalid dimensions for mean_cont: {mean_cont.ndim}. "
@@ -681,7 +821,7 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
         self.mean_cont = mean_cont.reshape(
             (Forest.log_lambda_rest_frame_grid.size, self.z_bin_edges.size)).T
 
-        # remove the slope of the mean continuum for each redshift bin
+        # remove the slope of the mean continuum
         if self.remove_slope_this_computation:
             self.mean_cont = self._remove_mean_cont_slope(
                 self.mean_cont, buffer_bins=self.slope_buffer_bins)

@@ -1913,23 +1913,71 @@ class ExpectedFluxTest(AbstractTest):
         mean_cont_2d[2] = 3.0 + 0.4 * (grid - np.mean(grid))
         mean_cont_2d[2, -20:] = 0.0
 
+        # Check _fit_mean_cont_slope_2d directly
+        fit_2d = MeanContinuumInterpExpectedFlux._fit_mean_cont_slope_2d(
+            mean_cont_2d, buffer_bins=5)
+        self.assertIsNotNone(fit_2d)
+        mean_x, mean_y, slope, starts, ends, weights = fit_2d
+
+        # Verify weights equal number of pixels in active region
+        expected_weights = np.array([grid.size - 10, grid.size, grid.size - 20], dtype=float)
+        np.testing.assert_allclose(weights, expected_weights)
+
+        # Verify individual fits match 1d helper
+        for i in range(num_z):
+            res_1d = MeanContinuumInterpExpectedFlux._fit_mean_cont_slope_1d(
+                mean_cont_2d[i], buffer_bins=5)
+            self.assertIsNotNone(res_1d)
+            self.assertEqual(starts[i], res_1d[3])
+            self.assertEqual(ends[i], res_1d[4])
+
+        # Verify mean_x, mean_y, slope are weighted by number of active pixels
+        norm_line = mean_y + slope * (grid - mean_x)
+
         result_2d = MeanContinuumInterpExpectedFlux._remove_mean_cont_slope(
             mean_cont_2d, buffer_bins=5)
         self.assertEqual(result_2d.shape, mean_cont_2d.shape)
 
-        # verify bin 0
+        # verify bin 0: zeros preserved and active region normalized by single norm_line
         self.assertTrue(np.all(result_2d[0, :10] == 0.0))
-        p0 = np.polyfit(grid[15:-5], result_2d[0, 15:-5], 1)
-        self.assertAlmostEqual(p0[0], 0.0, places=10)
+        np.testing.assert_allclose(result_2d[0, 10:], mean_cont_2d[0, 10:] / norm_line[10:])
 
-        # verify bin 1
-        p1 = np.polyfit(grid[5:-5], result_2d[1, 5:-5], 1)
-        self.assertAlmostEqual(p1[0], 0.0, places=10)
+        # verify bin 1: full coverage normalized by single norm_line
+        np.testing.assert_allclose(result_2d[1], mean_cont_2d[1] / norm_line)
 
-        # verify bin 2
+        # verify bin 2: zeros preserved and active region normalized by single norm_line
         self.assertTrue(np.all(result_2d[2, -20:] == 0.0))
-        p2 = np.polyfit(grid[5:-25], result_2d[2, 5:-25], 1)
+        np.testing.assert_allclose(result_2d[2, :-20], mean_cont_2d[2, :-20] / norm_line[:-20])
+
+        # 2D test with identical slope/mean across z bins: dividing by single norm_line
+        # removes slope for all bins
+        mean_cont_2d_same = np.zeros((num_z, grid.size))
+        for i in range(num_z):
+            mean_cont_2d_same[i] = 2.0 + 0.3 * (grid - np.mean(grid))
+        mean_cont_2d_same[0, :10] = 0.0
+        mean_cont_2d_same[2, -20:] = 0.0
+        result_same = MeanContinuumInterpExpectedFlux._remove_mean_cont_slope(
+            mean_cont_2d_same, buffer_bins=5)
+        p0 = np.polyfit(grid[15:-5], result_same[0, 15:-5], 1)
+        self.assertAlmostEqual(p0[0], 0.0, places=10)
+        p1 = np.polyfit(grid[5:-5], result_same[1, 5:-5], 1)
+        self.assertAlmostEqual(p1[0], 0.0, places=10)
+        p2 = np.polyfit(grid[5:-25], result_same[2, 5:-25], 1)
         self.assertAlmostEqual(p2[0], 0.0, places=10)
+
+        # 2D test with one all-zero z bin
+        mean_cont_2d_zero_bin = mean_cont_2d.copy()
+        mean_cont_2d_zero_bin[1] = 0.0
+        result_zero_bin = MeanContinuumInterpExpectedFlux._remove_mean_cont_slope(
+            mean_cont_2d_zero_bin, buffer_bins=5)
+        self.assertTrue(np.all(result_zero_bin[1] == 0.0))
+        self.assertTrue(np.all(result_zero_bin[0, :10] == 0.0))
+        self.assertTrue(np.all(result_zero_bin[2, -20:] == 0.0))
+
+        # 2D test with completely zero array
+        zero_2d = np.zeros((num_z, grid.size))
+        result_all_zeros = MeanContinuumInterpExpectedFlux._remove_mean_cont_slope(zero_2d)
+        np.testing.assert_array_equal(result_all_zeros, zero_2d)
 
         # Test invalid dimensions
         with self.assertRaises(ExpectedFluxError):
