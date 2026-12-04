@@ -29,7 +29,7 @@ from ..exact_covariance import (
     normalize_numerators,
     select_terms,
 )
-from ..mpi_utils import contiguous_cost_range, reduce_pixel_accumulators, resident_memory_mb
+from ..mpi_utils import contiguous_cost_range, reduce_pixel_accumulators, anonymous_memory_mb
 
 
 def assign_cross_forests(forests, quasars, binning, comm=None, quasar_neighbours=None,
@@ -313,7 +313,7 @@ def contract_cross_designs(designs, total, block, selected=CROSS_TERMS, workspac
 def leading_cross_covariance(forests, quasars, cache, binning, forest_range, quasar_neighbours,
                            comm=None, tags=None, terms=CROSS_TERMS, memory_limit_mb=4096.0,
                            time_limit=None, return_numerators=False, log=None, assigned=None,
-                           pixels=None, pixel_writer=None):
+                           pixels=None, pixel_writer=None, log_interval=60.0):
     """Leading fixed-catalogue cross terms T1-T4 for several S_f variants in one pass.
 
     Parameters
@@ -341,14 +341,15 @@ def leading_cross_covariance(forests, quasars, cache, binning, forest_range, qua
         Subset of the leading cross terms.
     memory_limit_mb : float, default=4096
         Per-rank limit in MiB on the output accumulators (checked before the
-        loop) and on the resident memory (checked every 8 forests).
+        loop) and on the anonymous resident memory, which excludes the
+        memory-mapped S_f disk cache (checked every 8 forests).
     time_limit : float, optional
         Wall-time limit in seconds of the forest loop of this rank; exceeding it
         raises TimeoutError.
     return_numerators : bool, default=False
         Return reduced unnormalized numerators instead of normalized terms.
     log : callable, optional
-        ``log(message)`` progress output (rank 0).
+        ``log(message)`` progress output, called on every rank where it is given.
     assigned : ndarray of bool, shape (n_forest,), optional
         Only forests flagged here contribute (the region's forests); default all.
     pixels : ndarray of int, shape (n_forest,), optional
@@ -362,6 +363,10 @@ def leading_cross_covariance(forests, quasars, cache, binning, forest_range, qua
     pixel_writer : callable, optional
         ``pixel_writer(kind, pixel, array)`` with kind ``"weights"`` or
         ``"numerator:<tag>"``; required with ``pixels``.
+    log_interval : float, default=60.0
+        Seconds between progress messages (assigned forests done, forest-quasar pairs
+        and elapsed time). A message is also written after the first and the last
+        assigned forest of the range.
 
     Returns
     -------
@@ -373,14 +378,14 @@ def leading_cross_covariance(forests, quasars, cache, binning, forest_range, qua
         ``quasar_pairs`` (contributing forest-quasar pairs), ``active_bins``
         (sum over forests of n_active), ``geometry_seconds`` (designs; shared by
         the variants), ``contraction_seconds`` per tag, ``loop_seconds``,
-        ``peak_resident_mb`` and ``pixels_touched``.
+        ``peak_anonymous_mb`` and ``pixels_touched``.
 
     Raises
     ------
     ValueError
         Folded binning, duplicate TARGETIDs or a missing pixel writer.
     MemoryError
-        Output accumulators or resident memory beyond ``memory_limit_mb``.
+        Output accumulators or anonymous resident memory beyond ``memory_limit_mb``.
     TimeoutError
         The local loop exceeds ``time_limit``.
 
@@ -422,13 +427,22 @@ def leading_cross_covariance(forests, quasars, cache, binning, forest_range, qua
     weights = np.zeros(binning.size)
     pixel_weights, pixel_numerators = {}, {tag: {} for tag in tags}
     statistics = {"forests": 0, "quasar_pairs": 0, "active_bins": 0, "geometry_seconds": 0.0,
-                  "contraction_seconds": {tag: 0.0 for tag in tags}, "peak_resident_mb": 0.0}
+                  "contraction_seconds": {tag: 0.0 for tag in tags}, "peak_anonymous_mb": 0.0}
 
     start = time.perf_counter()
     forest_start, forest_stop = forest_range
+    n_assigned = int(np.count_nonzero(assigned[forest_start:forest_stop]))
+    done, logged = 0, start
     for index in range(forest_start, forest_stop):
         if not assigned[index]:
             continue
+        done += 1
+        if log is not None and (done == 2
+                                or time.perf_counter() - logged >= log_interval):
+            # Progress before this forest: done - 1 forests are complete.
+            logged = time.perf_counter()
+            log(f"forests {done - 1}/{n_assigned} of range [{forest_start}, {forest_stop}), "
+                f"{statistics['quasar_pairs']} forest-quasar pairs, {logged - start:.1f} s")
         forest = forests[index]
         timer = time.perf_counter()
         candidates = catalogue.prune(forest, quasar_neighbours.candidates(forest), binning)
@@ -462,18 +476,18 @@ def leading_cross_covariance(forests, quasars, cache, binning, forest_range, qua
         del designs, total
 
         if statistics["forests"] % 8 == 0:
-            resident = resident_memory_mb()
-            statistics["peak_resident_mb"] = max(statistics["peak_resident_mb"], resident)
+            resident = anonymous_memory_mb()
+            statistics["peak_anonymous_mb"] = max(statistics["peak_anonymous_mb"], resident)
             if resident > memory_limit_mb:
-                raise MemoryError(f"Resident memory {resident:.0f} MiB > {memory_limit_mb} MiB")
+                raise MemoryError(f"Anonymous resident memory {resident:.0f} MiB > "
+                                  f"{memory_limit_mb} MiB")
             if time_limit is not None and time.perf_counter() - start > time_limit:
                 raise TimeoutError(f"Cross loop exceeded {time_limit} s at forest {index}")
-        if log is not None and (index - forest_start) % 200 == 0:
-            log(f"forest {index - forest_start + 1}/{forest_stop - forest_start}, "
-                f"{statistics['quasar_pairs']} forest-quasar pairs, "
-                f"{time.perf_counter() - start:.1f} s")
     statistics["loop_seconds"] = time.perf_counter() - start
-    statistics["peak_resident_mb"] = max(statistics["peak_resident_mb"], resident_memory_mb())
+    if log is not None:
+        log(f"forests {done}/{n_assigned} of range [{forest_start}, {forest_stop}), "
+            f"{statistics['quasar_pairs']} forest-quasar pairs, {statistics['loop_seconds']:.1f} s")
+    statistics["peak_anonymous_mb"] = max(statistics["peak_anonymous_mb"], anonymous_memory_mb())
     statistics["pixels_touched"] = sorted(pixel_weights)
 
     # Collective reductions in a fixed order: per-pixel arrays, weights, each variant.

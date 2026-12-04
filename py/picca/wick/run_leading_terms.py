@@ -129,7 +129,12 @@ def parse_arguments(cmdargs=None):
     parser.add_argument("--cache-memory-mb", type=float, default=2048.0,
                         help="Per-rank in-memory budget for blocks read from the disk cache")
     parser.add_argument("--memory-limit-mb", type=float, default=4096.0,
-                        help="Per-rank limit on accumulators and resident memory")
+                        help="Per-rank limit on the accumulators and the anonymous resident "
+                             "memory (the memory-mapped S_f cache is excluded)")
+    parser.add_argument("--log-interval", type=float, default=60.0,
+                        help="Seconds between pair-loop progress messages")
+    parser.add_argument("--log-all-ranks", action="store_true",
+                        help="Pair-loop progress messages from every MPI rank (default rank 0)")
     args = parser.parse_args(cmdargs)
 
     cross = args.drq is not None
@@ -284,6 +289,11 @@ def compute(args, comm):
         if rank == 0:
             print(f"[{time.perf_counter() - start:8.1f} s] {message}", flush=True)
 
+    def progress(message):
+        """Print a pair-loop progress message on rank 0, or on every rank."""
+        if rank == 0 or args.log_all_ranks:
+            print(f"[{time.perf_counter() - start:8.1f} s] rank {rank}: {message}", flush=True)
+
     # Catalogues: read and converted on rank 0, broadcast to all ranks.
     catalogues = read_catalogues(args) if rank == 0 else None
     if comm is not None:
@@ -343,8 +353,8 @@ def compute(args, comm):
             forests, quasars, binning, comm=comm, assigned=assigned)
         results, _ = leading_cross_covariance(
             forests, quasars, cache, binning, forest_range, quasar_neighbours, comm=comm,
-            tags=(TAG,), memory_limit_mb=args.memory_limit_mb, log=log, assigned=assigned,
-            pixels=pixel_argument, pixel_writer=pixel_writer)
+            tags=(TAG,), memory_limit_mb=args.memory_limit_mb, log=progress, assigned=assigned,
+            pixels=pixel_argument, pixel_writer=pixel_writer, log_interval=args.log_interval)
     else:
         binning = Binning(np.linspace(args.rp_min, args.rp_max, args.np + 1),
                           np.linspace(0.0, args.rt_max, args.nt + 1), folded=True)
@@ -353,8 +363,9 @@ def compute(args, comm):
             forests, binning, comm=comm, pair_rule=args.pair_rule, assigned=assigned)
         results, _ = leading_auto_covariance(
             forests, cache, binning, first_range, neighbours, comm=comm, tags=(TAG,),
-            memory_limit_mb=args.memory_limit_mb, log=log, pair_rule=args.pair_rule,
-            assigned=assigned, pixels=pixel_argument, pixel_writer=pixel_writer)
+            memory_limit_mb=args.memory_limit_mb, log=progress, pair_rule=args.pair_rule,
+            assigned=assigned, pixels=pixel_argument, pixel_writer=pixel_writer,
+            log_interval=args.log_interval)
 
     if rank == 0:
         header = [

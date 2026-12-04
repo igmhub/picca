@@ -41,7 +41,7 @@ from ..exact_covariance import (
     normalize_numerators,
     select_terms,
 )
-from ..mpi_utils import contiguous_cost_range, reduce_pixel_accumulators, resident_memory_mb
+from ..mpi_utils import contiguous_cost_range, reduce_pixel_accumulators, anonymous_memory_mb
 from .auto_pair_kernels import pair_leading_terms
 
 
@@ -146,7 +146,7 @@ def leading_auto_covariance(forests, cache, binning, first_range, neighbours, co
                           tags=None, terms=AUTO_TERMS, memory_limit_mb=4096.0,
                           time_limit=None, chunk_memory_mb=64.0, return_numerators=False,
                           log=None, pair_rule="index", assigned=None, pixels=None,
-                          pixel_writer=None):
+                          pixel_writer=None, log_interval=60.0):
     """Leading auto terms T1-T3 for several S_f variants in one pair pass.
 
     Parameters
@@ -170,7 +170,8 @@ def leading_auto_covariance(forests, cache, binning, first_range, neighbours, co
         Subset of the leading terms.
     memory_limit_mb : float, default=4096
         Per-rank limit in MiB on the output accumulators (checked before the
-        loop) and on the resident memory (checked every 32 pairs).
+        loop) and on the anonymous resident memory, which excludes the
+        memory-mapped S_f disk cache (checked every 32 pairs).
     time_limit : float, optional
         Wall-time limit in seconds of the pair loop of this rank; exceeding it
         raises TimeoutError.
@@ -179,7 +180,7 @@ def leading_auto_covariance(forests, cache, binning, first_range, neighbours, co
     return_numerators : bool, default=False
         Return reduced unnormalized numerators instead of normalized terms.
     log : callable, optional
-        ``log(message)`` progress output (rank 0).
+        ``log(message)`` progress output, called on every rank where it is given.
     pair_rule : {"index", "picca_ra"}, default="index"
         Unique-pair rule, see :func:`forest_partners`.
     assigned : ndarray of bool, shape (n_forest,), optional
@@ -196,6 +197,10 @@ def leading_auto_covariance(forests, cache, binning, first_range, neighbours, co
     pixel_writer : callable, optional
         ``pixel_writer(kind, pixel, array)`` with kind ``"weights"`` or
         ``"numerator:<tag>"``; required with ``pixels``.
+    log_interval : float, default=60.0
+        Seconds between progress messages (assigned first forests done, pairs and
+        elapsed time). A message is also written after the first and the last
+        assigned forest of the range.
 
     Returns
     -------
@@ -205,12 +210,12 @@ def leading_auto_covariance(forests, cache, binning, first_range, neighbours, co
     statistics : dict
         Rank-local counts and timings: ``pairs`` (populated forest pairs),
         ``candidates``, ``geometry_seconds``, ``contraction_seconds`` per tag,
-        ``loop_seconds``, ``peak_resident_mb`` and ``pixels_touched``.
+        ``loop_seconds``, ``peak_anonymous_mb`` and ``pixels_touched``.
 
     Raises
     ------
     MemoryError
-        Output accumulators or resident memory beyond ``memory_limit_mb``.
+        Output accumulators or anonymous resident memory beyond ``memory_limit_mb``.
     TimeoutError
         The local pair loop exceeds ``time_limit``.
     """
@@ -230,10 +235,20 @@ def leading_auto_covariance(forests, cache, binning, first_range, neighbours, co
     weights = np.zeros(binning.size)
     pixel_weights, pixel_numerators = {}, {tag: {} for tag in tags}
     statistics = {"pairs": 0, "candidates": 0, "geometry_seconds": 0.0,
-                  "contraction_seconds": {tag: 0.0 for tag in tags}, "peak_resident_mb": 0.0}
+                  "contraction_seconds": {tag: 0.0 for tag in tags}, "peak_anonymous_mb": 0.0}
 
     start = time.perf_counter()
     first_start, first_stop = first_range
+    n_assigned = int(np.count_nonzero(assigned[first_start:first_stop]))
+    progress = {"done": 0, "logged": start}
+
+    def report():
+        """Write one progress message and reset the logging clock."""
+        now = time.perf_counter()
+        log(f"first forests {progress['done']}/{n_assigned} of range "
+            f"[{first_start}, {first_stop}), {statistics['pairs']} pairs, {now - start:.1f} s")
+        progress["logged"] = now
+
     for first in range(first_start, first_stop):
         if not assigned[first]:
             continue
@@ -272,18 +287,22 @@ def leading_auto_covariance(forests, cache, binning, first_range, neighbours, co
                 statistics["contraction_seconds"][tag] += time.perf_counter() - timer
 
             if statistics["pairs"] % 32 == 0:
-                resident = resident_memory_mb()
-                statistics["peak_resident_mb"] = max(statistics["peak_resident_mb"], resident)
+                resident = anonymous_memory_mb()
+                statistics["peak_anonymous_mb"] = max(statistics["peak_anonymous_mb"], resident)
                 if resident > memory_limit_mb:
-                    raise MemoryError(f"Resident memory {resident:.0f} MiB > {memory_limit_mb} MiB")
+                    raise MemoryError(f"Anonymous resident memory {resident:.0f} MiB > "
+                                      f"{memory_limit_mb} MiB")
                 elapsed = time.perf_counter() - start
                 if time_limit is not None and elapsed > time_limit:
                     raise TimeoutError(f"Pair loop exceeded {time_limit} s at first forest {first}")
-        if log is not None and (first - first_start) % 500 == 0:
-            log(f"first forest {first - first_start + 1}/{first_stop - first_start}, "
-                f"{statistics['pairs']} pairs, {time.perf_counter() - start:.1f} s")
+                if log is not None and elapsed - (progress["logged"] - start) >= log_interval:
+                    report()
+        progress["done"] += 1
+        if log is not None and (progress["done"] in (1, n_assigned)
+                                or time.perf_counter() - progress["logged"] >= log_interval):
+            report()
     statistics["loop_seconds"] = time.perf_counter() - start
-    statistics["peak_resident_mb"] = max(statistics["peak_resident_mb"], resident_memory_mb())
+    statistics["peak_anonymous_mb"] = max(statistics["peak_anonymous_mb"], anonymous_memory_mb())
     statistics["pixels_touched"] = sorted(pixel_weights)
 
     # Collective reductions in a fixed order: per-pixel arrays, weights, each variant.

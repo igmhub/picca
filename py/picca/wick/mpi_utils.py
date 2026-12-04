@@ -1,7 +1,7 @@
 """Process and MPI utilities of the Wick covariance drivers.
 
 Fail-fast collective calls, deterministic cost-balanced work assignment, reduction of
-per-HEALPix-pixel accumulators and resident-memory monitoring. ``mpi4py`` is imported
+per-HEALPix-pixel accumulators and monitoring of the anonymous resident memory. ``mpi4py`` is imported
 only inside functions that perform a reduction with a communicator; every function
 accepts ``comm=None`` for serial use.
 """
@@ -12,18 +12,25 @@ from pathlib import Path
 import numpy as np
 
 
-def resident_memory_mb():
-    """Return the resident set size of the calling process.
+def anonymous_memory_mb():
+    """Return the anonymous resident memory of the calling process.
+
+    Anonymous memory holds the heap and the numpy arrays of the process: the output
+    accumulators, the pair scratch arrays and the in-memory block cache of
+    :class:`picca.wick.leading_terms.forest_covariance_cache.ForestCovarianceCache`.
+    The total resident set size (VmRSS) also counts the pages of memory-mapped files,
+    such as the disk cache of S_f blocks. Those pages are shared between the ranks of a
+    node and reclaimable by the kernel, so they are excluded here.
 
     Returns
     -------
     float
-        Current resident memory in MiB (VmRSS of /proc/self/status), or NaN when
-        it is not available.
+        Anonymous resident memory in MiB (``RssAnon`` of /proc/self/status, Linux
+        4.5 and later), or NaN when it is not available.
     """
     try:
         for line in Path("/proc/self/status").read_text().splitlines():
-            if line.startswith("VmRSS:"):
+            if line.startswith("RssAnon:"):
                 return float(line.split()[1]) / 1024.0
     except OSError:
         pass
