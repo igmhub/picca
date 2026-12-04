@@ -74,6 +74,10 @@ is a survey-averaged approximation, not the covariance of an individual forest:
 `reproject=True` (`--reproject`) applies each forest's own projection, P_f S_f P_fᵀ. On the tested
 subset this removed the negative modes. That is not a proof that the blocks are correct.
 
+The indefinite blocks propagate to the estimator covariance. On one DR2 Loa pixel at production
+binning (Xi1D blocks without reprojection), the cross covariance had λ_min/λ_max = −0.10, while
+the auto covariance was positive definite (λ_min/λ_max = 5.8 × 10⁻⁴).
+
 ## Package layout
 
 | Module | Content |
@@ -128,6 +132,24 @@ Output file:
 The headers record the options, the rebin factor, the Xi1D file and its SHA-256, and whether the
 blocks were reprojected. Only per-correlation covariances are written. The auto–cross block of a
 joint covariance is not computed.
+
+## Resources
+
+Every rank holds dense n_bin × n_bin arrays. For the cross-correlation these are four term
+accumulators and a contraction workspace of the same size, plus the per-pixel numerators with
+`--per-pixel-output`. Every rank also holds its own copy of the forest and quasar catalogues.
+Measured on DR2 Loa (one HEALPix pixel and its partners, 18 297 forests, 2.8 million quasars,
+rebin 3):
+
+| Run | Bins | Ranks | Wall time | Memory |
+|---|---|---|---|---|
+| Auto, 200 h⁻¹ Mpc | 50 × 50 | 128 (one node) | 10 min (8.9 × 10⁵ forest pairs, 0.1 s each) | fits |
+| Cross, 200 h⁻¹ Mpc | 100 × 50 | 128 | — | exceeds the 512 GB node |
+| Cross, 200 h⁻¹ Mpc | 100 × 50 | 32, `--memory-limit-mb 12000` | 7 min (forest loop 37 s) | peak 155 GB per node |
+
+For the cross-correlation at 5000 bins, allow about 3–5 GB per rank and use fewer ranks than
+cores. `--memory-limit-mb` bounds the anonymous memory of each rank (the memory-mapped S_f cache
+is excluded) and stops the run cleanly if it is exceeded.
 
 ## Tests
 
