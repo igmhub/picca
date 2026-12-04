@@ -75,8 +75,11 @@ is a survey-averaged approximation, not the covariance of an individual forest:
 subset this removed the negative modes. That is not a proof that the blocks are correct.
 
 The indefinite blocks propagate to the estimator covariance. On one DR2 Loa pixel at production
-binning (Xi1D blocks without reprojection), the cross covariance had λ_min/λ_max = −0.10, while
-the auto covariance was positive definite (λ_min/λ_max = 5.8 × 10⁻⁴).
+binning (Xi1D blocks without reprojection), the cross covariance had λ_min/λ_max = −0.10 (3
+negative eigenvalues out of 5000), while the auto covariance was positive definite
+(λ_min/λ_max = 5.8 × 10⁻⁴). With `--reproject`, the cross covariance became positive definite
+(λ_min/λ_max = 7.9 × 10⁻⁴). The variances fell by 2% (median ratio 0.981, 5–95% range
+0.973–0.992), and the median correlation between bins adjacent in r∥ fell from 0.169 to 0.151.
 
 ## Package layout
 
