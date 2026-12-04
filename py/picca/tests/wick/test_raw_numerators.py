@@ -4,6 +4,8 @@ from itertools import combinations
 
 import numpy as np
 import pytest
+
+from picca.tests.wick.synthetic_catalogues import example
 from picca.wick import (
     Binning,
     auto_covariance,
@@ -11,7 +13,6 @@ from picca.wick import (
     projection_matrix,
 )
 from picca.wick.exact_covariance import normalize_numerators
-from picca.tests.wick.synthetic_catalogues import example
 
 
 def projected_inputs():

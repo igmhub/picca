@@ -2,8 +2,13 @@
 
 import numpy as np
 import pytest
+
 from picca.wick import Binning
-from picca.wick.pixel_pair_kernels import accumulate_auto_columns, accumulate_cross, pixel_bins
+from picca.wick.pixel_pair_kernels import (
+    accumulate_auto_columns,
+    accumulate_cross,
+    pixel_bins,
+)
 
 
 @pytest.mark.parametrize("folded", [False, True])

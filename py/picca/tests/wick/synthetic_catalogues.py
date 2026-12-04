@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from picca.wick import Forest, Quasar
+from picca.wick import Forest, Quasar, projection_matrix
 
 
 def example():
@@ -87,3 +87,113 @@ def provider(covariance, offsets):
         ]
 
     return read
+
+
+def synthetic_patch(seed, n_forest=5):
+    """Construct small random forests with projected exponential covariances.
+
+    Parameters
+    ----------
+    seed : int
+        Random-number seed.
+    n_forest : int, default=5
+        Number of sightlines within about 0.5 degree.
+
+    Returns
+    -------
+    forests : list of Forest
+        Sightlines of unequal pixel numbers (so both orientations occur), with
+        a few zero weights.
+    blocks : list of ndarray
+        Same-forest analysis covariances, shape (n_pixel, n_pixel).
+    """
+    rng = np.random.default_rng(seed)
+    forests, blocks = [], []
+    for index in range(n_forest):
+        size = int(rng.integers(8, 30))
+        distance = 3000.0 + np.sort(rng.uniform(0, 120, size))
+        weight = rng.uniform(0.5, 2.0, size)
+        weight[rng.random(size) < 0.1] = 0.0
+        log_lambda = np.linspace(3.6, 3.62, size)
+        forests.append(
+            Forest(
+                index,
+                rng.uniform(0, 0.01),
+                rng.uniform(0, 0.01),
+                distance,
+                distance,
+                weight,
+                log_lambda,
+            )
+        )
+        projection = projection_matrix(log_lambda, weight, order=1)
+        separation = np.abs(distance[:, None] - distance[None, :])
+        unprojected = np.exp(-separation / 10.0) + np.diag(rng.uniform(0.1, 0.5, size))
+        blocks.append(projection @ unprojected @ projection.T)
+    return forests, blocks
+
+
+def synthetic_cross_patch(seed, n_forest=8, n_other=40):
+    """Synthetic forests, their own background quasars and foreground quasars.
+
+    Parameters
+    ----------
+    seed : int
+        Random-number seed.
+    n_forest : int, default=8
+        Number of forests (TARGETIDs 0 .. n_forest - 1).
+    n_other : int, default=40
+        Number of additional quasars (TARGETIDs from 1000), spread over the
+        forests' radial range and the same 0.6 deg field.
+
+    Returns
+    -------
+    forests : list of Forest
+        Forests of :func:`synthetic_patch`.
+    blocks : list of ndarray
+        Same-forest analysis covariances.
+    quasars : list of Quasar
+        Own background quasar of every forest (same TARGETID and sky position,
+        20 h^-1 Mpc behind the last forest pixel, hence inside the r_par range
+        of its own forest unless excluded) followed by the other quasars.
+    """
+    forests, blocks = synthetic_patch(seed, n_forest=n_forest)
+    rng = np.random.default_rng(seed + 100)
+    quasars = [
+        Quasar(f.targetid, f.ra, f.dec, f.distance.max() + 20.0, f.distance.max() + 20.0,
+               float(rng.uniform(0.5, 1.5)))
+        for f in forests
+    ]
+    for number in range(n_other):
+        distance = float(rng.uniform(2980.0, 3150.0))
+        quasars.append(Quasar(1000 + number, float(rng.uniform(0, 0.01)),
+                              float(rng.uniform(0, 0.01)), distance, distance,
+                              float(rng.uniform(0.5, 1.5))))
+    return forests, blocks, quasars
+
+
+def variant_builder(blocks, calls=None):
+    """Return a builder of two S_f variants: the block and a rescaled block.
+
+    Parameters
+    ----------
+    blocks : list of ndarray
+        Same-forest covariances of the synthetic patch.
+    calls : list, optional
+        Collects the forest indices passed to the builder.
+
+    Returns
+    -------
+    callable
+        ``builder(index)`` -> {"base": S_f, "scaled": S_f with a 0.5 diagonal
+        offset and factor 1.3} (a positive-definite second variant).
+    """
+
+    def builder(index):
+        """Return both variants of forest ``index``."""
+        if calls is not None:
+            calls.append(index)
+        block = blocks[index]
+        return {"base": block, "scaled": 1.3 * block + 0.5 * np.eye(len(block))}
+
+    return builder

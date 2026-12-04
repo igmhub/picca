@@ -5,6 +5,7 @@ import tracemalloc
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
+
 from picca.wick.exact_covariance import contract_same_quasar
 
 
