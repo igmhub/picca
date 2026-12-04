@@ -24,14 +24,14 @@ def corr_func(p):
 
     Returns:
         The correlation function
+
+    The progress counter is advanced once per forest inside cf.compute_xi_1d
+    and cf.compute_xi_1d_cross, and compared there with the number of forests,
+    so it is not advanced again here.
     """
     if cf.x_correlation:
-        correlation_function_data = cf.compute_xi_1d_cross(p)
-    else:
-        correlation_function_data = cf.compute_xi_1d(p)
-    with cf.lock:
-        cf.counter.value += 1
-    return correlation_function_data
+        return cf.compute_xi_1d_cross(p)
+    return cf.compute_xi_1d(p)
 
 
 def sum_healpix_correlations(healpixs, num_bins, pool=None):
@@ -320,6 +320,8 @@ def main(cmdargs):
             nproc=args.nproc,
             rebin_factor=reader_rebin_factor,
             no_project=args.no_project,
+            z_min_qso=args.z_min_sources,
+            z_max_qso=args.z_max_sources,
             delta_attributes=args.in_attributes,
         )
         cf.data2 = data2
@@ -368,6 +370,10 @@ def main(cmdargs):
         )
     else:
         healpixs = sorted(list(cf.data.keys()))
+
+    # Compile the pair-accumulation kernel once here, so that forked workers
+    # inherit it rather than all compiling it, and writing its cache, at once.
+    cf.compile_xi_1d_pairs()
 
     if args.nproc > 1:
         with context.Pool(processes=args.nproc) as pool:

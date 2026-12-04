@@ -152,3 +152,72 @@ def test_xi1d_cross_accumulation(monkeypatch):
     assert_allclose(weights, expected_weights, rtol=0, atol=1e-13)
     assert_allclose(xi, expected_xi, rtol=0, atol=1e-13)
     assert_array_equal(count, expected_count)
+
+
+@pytest.mark.parametrize("bad_bin", [-1, NUM_BINS])
+@pytest.mark.parametrize("bad_side", ["row", "column"])
+def test_xi1d_pairs_rejects_out_of_range_bins(bad_side, bad_bin):
+    """A wavelength bin outside [0, NUM_BINS) raises IndexError.
+
+    numba does not check array bounds, so the kernel checks the bins itself;
+    the accumulation arrays must be left untouched.
+    """
+    good_bins = np.array([0, 2, NUM_BINS - 1])
+    bad_bins = np.array([0, bad_bin, 1])
+    row_bins, column_bins = (bad_bins, good_bins) if bad_side == "row" else (good_bins, bad_bins)
+    unit = np.ones(3)
+
+    numerator = np.zeros(NUM_BINS**2)
+    weight_sum = np.zeros(NUM_BINS**2)
+    count = np.zeros(NUM_BINS**2, dtype=np.int64)
+    with pytest.raises(IndexError):
+        cf.compute_xi_1d_pairs(
+            row_bins, unit, unit, column_bins, unit, unit, numerator, weight_sum, count, NUM_BINS
+        )
+
+    assert not numerator.any()
+    assert not weight_sum.any()
+    assert not count.any()
+
+
+@pytest.mark.parametrize("x_correlation", [False, True])
+def test_compile_xi1d_pairs_matches_measurement_types(monkeypatch, x_correlation):
+    """The warm-up compiles the specialization later used by the measurement.
+
+    picca_cf1d calls cf.compile_xi_1d_pairs before forking its pool; if the
+    measurement then needed another specialization, every worker would compile
+    it again. The number of compiled signatures must therefore not change when
+    the measurement runs after the warm-up.
+    """
+    forest1 = projected_forest([0, 1, 2, 3], [1.0, 2.0, 3.0, 4.0], [0.2, -0.3, 0.8, -0.1])
+    forest2 = projected_forest([0, 1, 2, 3], [2.0, 1.0, 0.5, 3.0], [-0.4, 0.1, 0.6, 0.3])
+    set_module_state(monkeypatch, [forest1], data2=[forest2] if x_correlation else None)
+    monkeypatch.setattr(cf, "x_correlation", x_correlation)
+
+    cf.compile_xi_1d_pairs()
+    num_signatures = len(cf.compute_xi_1d_pairs.signatures)
+    assert num_signatures >= 1
+
+    if x_correlation:
+        cf.compute_xi_1d_cross(0)
+    else:
+        cf.compute_xi_1d(0)
+    assert len(cf.compute_xi_1d_pairs.signatures) == num_signatures
+
+
+def test_cf1d_progress_counter_counts_forests(monkeypatch):
+    """corr_func advances the progress counter once per forest, not once more per pixel.
+
+    The progress percentage is the counter divided by the number of forests.
+    """
+    from picca.bin import picca_cf1d
+
+    forests = [
+        projected_forest([0, 1, 2, 3], [1.0, 2.0, 3.0, 4.0], [0.2, -0.3, 0.8, -0.1]),
+        projected_forest([0, 1, 2, 3], [2.0, 1.0, 0.5, 3.0], [-0.4, 0.1, 0.6, 0.3]),
+    ]
+    set_module_state(monkeypatch, forests)
+    monkeypatch.setattr(cf, "x_correlation", False)
+
+    picca_cf1d.corr_func(0)
+    assert cf.counter.value == len(forests)
