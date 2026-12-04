@@ -24,14 +24,55 @@ def corr_func(p):
 
     Returns:
         The correlation function
+
+    The progress counter is advanced once per forest inside cf.compute_xi_1d
+    and cf.compute_xi_1d_cross, and compared there with the number of forests,
+    so it is not advanced again here.
     """
     if cf.x_correlation:
-        correlation_function_data = cf.compute_xi_1d_cross(p)
-    else:
-        correlation_function_data = cf.compute_xi_1d(p)
-    with cf.lock:
-        cf.counter.value += 1
-    return correlation_function_data
+        return cf.compute_xi_1d_cross(p)
+    return cf.compute_xi_1d(p)
+
+
+def sum_healpix_correlations(healpixs, num_bins, pool=None):
+    """Sum the Xi1D measurements of HEALPix pixels as they are computed.
+
+    Parameters
+    ----------
+    healpixs : sequence of int
+        HEALPix pixel numbers, in the order in which their results are summed.
+    num_bins : int
+        Number of flattened wavelength-pair bins.
+    pool : multiprocessing.pool.Pool or None, default=None
+        Worker pool. If None, the HEALPix pixels are evaluated serially.
+
+    Returns
+    -------
+    weights : ndarray of float, shape (num_bins,)
+        Sum of pixel-pair weights.
+    numerator : ndarray of float, shape (num_bins,)
+        Sum of weighted delta products, before normalization.
+    num_pairs : ndarray of int64, shape (num_bins,)
+        Number of pixel pairs with positive weight.
+
+    Notes
+    -----
+    Each HEALPix result is added to the running sums as soon as it is received,
+    so the parent never stores the dense wavelength-pair tables of all pixels at
+    once. ``Pool.imap`` returns the results in the order of ``healpixs``, so the
+    sum does not depend on the order in which workers finish, while workers
+    proceed to new pixels without waiting for the slowest one.
+    """
+    weights = np.zeros(num_bins)
+    numerator = np.zeros(num_bins)
+    num_pairs = np.zeros(num_bins, dtype=np.int64)
+
+    results = map(corr_func, healpixs) if pool is None else pool.imap(corr_func, healpixs)
+    for region_weights, region_xi, region_pairs in results:
+        weights += region_weights
+        numerator += region_xi * region_weights
+        num_pairs += region_pairs.astype(np.int64, copy=False)
+    return weights, numerator, num_pairs
 
 
 def main(cmdargs):
@@ -64,6 +105,15 @@ def main(cmdargs):
         default=None,
         required=False,
         help="Directory to 2nd delta files",
+    )
+
+    parser.add_argument(
+        "--rebin-factor",
+        type=int,
+        default=None,
+        required=False,
+        help="Rebin factor for deltas. If not None, deltas will be rebinned by "
+        "that factor (linear wavelength grids only)",
     )
 
     parser.add_argument(
@@ -185,6 +235,13 @@ def main(cmdargs):
     )
 
     args = parser.parse_args(cmdargs)
+    if args.rebin_factor is not None and args.rebin_factor < 1:
+        parser.error("--rebin-factor must be positive")
+    # A factor of 1 is the native binning. io.read_deltas rebins whenever a
+    # factor is given, which requires the WAVE_SOLUTION header, so no rebinning
+    # is requested from the reader in that case.
+    rebin_factor = 1 if args.rebin_factor is None else args.rebin_factor
+    reader_rebin_factor = None if rebin_factor == 1 else rebin_factor
 
     if args.nproc is None:
         args.nproc = cpu_count() // 2
@@ -214,6 +271,8 @@ def main(cmdargs):
         args.z_ref,
         cosmo=None,
         max_num_spec=args.nspec,
+        nproc=args.nproc,
+        rebin_factor=reader_rebin_factor,
         no_project=args.no_project,
         z_min_qso=args.z_min_sources,
         z_max_qso=args.z_max_sources,
@@ -236,6 +295,8 @@ def main(cmdargs):
             args.z_ref,
             cosmo=None,
             max_num_spec=args.nspec,
+            nproc=args.nproc,
+            rebin_factor=reader_rebin_factor,
             no_project=args.no_project,
             z_min_qso=args.z_min_sources,
             z_max_qso=args.z_max_sources,
@@ -256,7 +317,11 @@ def main(cmdargs):
             args.z_ref,
             cosmo=None,
             max_num_spec=args.nspec,
+            nproc=args.nproc,
+            rebin_factor=reader_rebin_factor,
             no_project=args.no_project,
+            z_min_qso=args.z_min_sources,
+            z_max_qso=args.z_max_sources,
             delta_attributes=args.in_attributes,
         )
         cf.data2 = data2
@@ -306,27 +371,19 @@ def main(cmdargs):
     else:
         healpixs = sorted(list(cf.data.keys()))
 
+    # Compile the pair-accumulation kernel once here, so that forked workers
+    # inherit it rather than all compiling it, and writing its cache, at once.
+    cf.compile_xi_1d_pairs()
+
     if args.nproc > 1:
         with context.Pool(processes=args.nproc) as pool:
-            correlation_function_data = pool.map(corr_func, healpixs)
+            weights_list, xi_list, num_pairs_list = sum_healpix_correlations(
+                healpixs, cf.num_pixels**2, pool=pool
+            )
     else:
-        correlation_function_data = [corr_func(h) for h in healpixs]
-    userprint("\n")
-
-    # group data from parallelisation
-    correlation_function_data = np.array(correlation_function_data)
-    weights_list = correlation_function_data[:, 0, :]
-    xi_list = correlation_function_data[:, 1, :]
-    num_pairs_list = correlation_function_data[:, 2, :]
-    weights_list = np.array(weights_list)
-    xi_list = np.array(xi_list)
-    num_pairs_list = np.array(num_pairs_list).astype(np.int64)
-
-    userprint("multiplying")
-    xi_list *= weights_list
-    xi_list = xi_list.sum(axis=0)
-    weights_list = weights_list.sum(axis=0)
-    num_pairs_list = num_pairs_list.sum(axis=0)
+        weights_list, xi_list, num_pairs_list = sum_healpix_correlations(
+            healpixs, cf.num_pixels**2
+        )
     userprint("done")
 
     xi_list = xi_list.reshape(cf.num_pixels, cf.num_pixels)
@@ -378,6 +435,12 @@ def main(cmdargs):
 
     results = fitsio.FITS(args.out, "rw", clobber=True)
     header = [
+        {"name": "REBIN", "value": rebin_factor, "comment": "Linear-wavelength rebin factor"},
+        {"name": "PROJ", "value": not args.no_project, "comment": "Per-forest projection applied"},
+        {"name": "ZEVOL", "value": args.z_evol, "comment": "Pixel weight evolution exponent"},
+        {"name": "ZREF", "value": args.z_ref, "comment": "Weight reference redshift"},
+        {"name": "XCORR", "value": cf.x_correlation, "comment": "Cross-field 1D measurement"},
+        {"name": "NSPEC", "value": num_data, "comment": "Number of forests in first sample"},
         {
             "name": "LLMIN",
             "value": cf.log_lambda_min,
