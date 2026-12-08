@@ -81,6 +81,9 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
     Number of bins at the edges of the non-zero continuum region to ignore
     when evaluating the slope.
 
+    slope_params: list of dict or None
+    Fitted slope parameters (z, mean_x, mean_y, slope) for each redshift node.
+
     z_bin_edges: np.ndarray
     Bins in redshift used to compute the mean continuum.
     """
@@ -115,6 +118,7 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
         self.remove_slope_this_computation = self.remove_mean_cont_slope
 
         self.mean_cont = None
+        self.slope_params = None
         super().__init__(config)
 
     def __parse_config(self, config):
@@ -273,30 +277,28 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
 
         super().compute_expected_flux(forests)
 
-    @staticmethod
-    def _remove_mean_cont_slope_1d(mean_cont, buffer_bins=0):
-        """Remove the slope of a 1D mean continuum by dividing by a normalized linear fit.
+    def _remove_mean_cont_slope_1d(self):
+        """Remove the slope of a 1D mean continuum (self.mean_cont) by dividing
+        by a normalized linear fit.
 
         Zeros (no coverage) can occur at either or both ends of the spectrum and
         in internal gaps. Points with zero values and edge buffer points are excluded
         when evaluating the slope. Points with value 0 remain 0 in the returned array.
 
-        Arguments
-        ---------
-        mean_cont: np.ndarray
-        1D mean continuum array along Forest.log_lambda_rest_frame_grid
-
-        buffer_bins: int - default=0
-        Number of bins to trim on each side of the region between the first and
-        last non-zero bins when fitting the slope.
-
         Returns
         -------
-        np.ndarray
+        result: np.ndarray
         1D mean continuum array with slope removed and zero values preserved
+
+        slope_params: list of dict
+        List containing a dictionary with keys "z", "mean_x", "mean_y", "slope".
         """
+        mean_cont = self.mean_cont
+
+        empty_params = [{"z": 0.0, "mean_x": np.nan, "mean_y": np.nan, "slope": np.nan}]
+
         if mean_cont.size < 2:
-            return mean_cont.copy()
+            return mean_cont.copy(), empty_params
 
         # active region: from the first to the last covered (non-zero) bin.
         # Uncovered bins can be at either or both ends (observed-frame limits)
@@ -304,15 +306,15 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
         # from the fit below and stay 0 after the division.
         nonzero = np.flatnonzero(mean_cont)
         if nonzero.size == 0:
-            return mean_cont.copy()
+            return mean_cont.copy(), empty_params
         start = int(nonzero[0])
         end = int(nonzero[-1]) + 1
 
         if end - start < 2:
-            return mean_cont.copy()
+            return mean_cont.copy(), empty_params
 
-        fit_start = start + buffer_bins
-        fit_end = end - buffer_bins
+        fit_start = start + self.slope_buffer_bins
+        fit_end = end - self.slope_buffer_bins
 
         if fit_end - fit_start < 2:
             fit_start = start
@@ -322,19 +324,19 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
         cont_fit = mean_cont[fit_start:fit_end]
         covered = cont_fit != 0
         if np.count_nonzero(covered) < 2:
-            return mean_cont.copy()
+            return mean_cont.copy(), empty_params
         grid_fit = grid_fit[covered]
         cont_fit = cont_fit[covered]
 
         mean_x = np.mean(grid_fit)
         mean_y = np.mean(cont_fit)
         if mean_y == 0:
-            return mean_cont.copy()
+            return mean_cont.copy(), empty_params
 
         dx = grid_fit - mean_x
         denom = np.dot(dx, dx)
         if denom == 0:
-            return mean_cont.copy()
+            return mean_cont.copy(), empty_params
 
         slope = np.dot(dx, cont_fit) / denom
 
@@ -352,44 +354,193 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
                 "positive or too close to zero (mean %g, min %g, max %g). "
                 "This mean continuum is probably badly constrained.",
                 mean_y, np.min(norm_line), np.max(norm_line))
-            return mean_cont.copy()
+            return mean_cont.copy(), [{
+                "z": 0.0, "mean_x": mean_x, "mean_y": mean_y, "slope": slope
+            }]
 
         result = mean_cont.copy()
         result[start:end] /= norm_line
-        return result
+        return result, [{
+            "z": 0.0, "mean_x": mean_x, "mean_y": mean_y, "slope": slope
+        }]
 
-    @classmethod
-    def _remove_mean_cont_slope(cls, mean_cont, buffer_bins=0):
-        """Remove the slope of the mean continuum by dividing by a normalized linear fit.
+    def _remove_mean_cont_slope_2d(self):
+        """Remove the slope of a 2D mean continuum (self.mean_cont) for each
+        redshift bin using a common overlap region.
 
-        Arguments
-        ---------
-        mean_cont: np.ndarray
-        Mean continuum array along Forest.log_lambda_rest_frame_grid (1D or 2D)
-
-        buffer_bins: int - default=0
-        Number of bins to trim on each side of the non-zero region when fitting the slope.
+        For each redshift node, non-zero values define its covered region. The common
+        overlap region across all covered nodes is identified, and trimmed by
+        self.slope_buffer_bins on each side. A linear slope is fitted to each redshift node over
+        this common rest-frame wavelength overlap region. Each node's active region is
+        then normalized by its fitted line.
 
         Returns
         -------
-        np.ndarray
+        result: np.ndarray
+        2D mean continuum array with slope removed and zero values preserved
+
+        slope_params: list of dict
+        List of dictionaries with keys "z", "mean_x", "mean_y", "slope" for each z node.
+        """
+        mean_cont = self.mean_cont
+
+        num_z, num_lambda = mean_cont.shape
+        if self.z_bin_edges is not None and self.z_bin_edges.size == num_z:
+            z_nodes = self.z_bin_edges
+        else:
+            z_nodes = np.arange(num_z, dtype=float)
+
+        empty_params = [
+            {"z": z_nodes[i], "mean_x": np.nan, "mean_y": np.nan, "slope": np.nan}
+            for i in range(num_z)
+        ]
+
+        if num_z == 0 or num_lambda < 2:
+            return mean_cont.copy(), empty_params
+
+        starts = np.zeros(num_z, dtype=int)
+        ends = np.zeros(num_z, dtype=int)
+        has_coverage = np.zeros(num_z, dtype=bool)
+
+        for i in range(num_z):
+            nonzero = np.flatnonzero(mean_cont[i])
+            if nonzero.size > 0:
+                starts[i] = int(nonzero[0])
+                ends[i] = int(nonzero[-1]) + 1
+                if ends[i] - starts[i] >= 2:
+                    has_coverage[i] = True
+
+        valid_indices = np.flatnonzero(has_coverage)
+        if valid_indices.size == 0:
+            return mean_cont.copy(), empty_params
+
+        common_start = int(np.max(starts[valid_indices]))
+        common_end = int(np.min(ends[valid_indices]))
+
+        if common_end - common_start < 2:
+            logging.getLogger(__name__).warning(
+                "Mean continuum slope not removed in 2D: common overlap region has "
+                "fewer than 2 bins (start %d, end %d).", common_start, common_end)
+            return mean_cont.copy(), empty_params
+
+        fit_start = common_start + self.slope_buffer_bins
+        fit_end = common_end - self.slope_buffer_bins
+
+        if fit_end - fit_start < 2:
+            fit_start = common_start
+            fit_end = common_end
+
+        if fit_end - fit_start < 2:
+            logging.getLogger(__name__).warning(
+                "Mean continuum slope not removed in 2D: common overlap region after "
+                "buffer trimming has fewer than 2 bins (start %d, end %d).",
+                fit_start, fit_end)
+            return mean_cont.copy(), empty_params
+
+        grid_slice = Forest.log_lambda_rest_frame_grid[fit_start:fit_end]
+        common_covered = np.all(mean_cont[valid_indices, fit_start:fit_end] != 0, axis=0)
+
+        if np.count_nonzero(common_covered) >= 2:
+            grid_fit_common = grid_slice[common_covered]
+            fit_indices_common = np.arange(fit_start, fit_end)[common_covered]
+            mean_x_common = np.mean(grid_fit_common)
+            dx_common = grid_fit_common - mean_x_common
+            denom_common = np.dot(dx_common, dx_common)
+        else:
+            grid_fit_common = None
+            fit_indices_common = None
+            mean_x_common = None
+            dx_common = None
+            denom_common = 0.0
+
+        result = mean_cont.copy()
+        slope_params = []
+
+        for i in range(num_z):
+            z_val = z_nodes[i]
+            if not has_coverage[i]:
+                slope_params.append({
+                    "z": z_val, "mean_x": np.nan, "mean_y": np.nan, "slope": np.nan
+                })
+                continue
+
+            if grid_fit_common is not None and denom_common > 0:
+                cont_fit = mean_cont[i, fit_indices_common]
+                mean_y = np.mean(cont_fit)
+                if mean_y == 0:
+                    slope_params.append({
+                        "z": z_val, "mean_x": np.nan, "mean_y": np.nan, "slope": np.nan
+                    })
+                    continue
+                slope = np.dot(dx_common, cont_fit) / denom_common
+                node_mean_x = mean_x_common
+            else:
+                cont_slice = mean_cont[i, fit_start:fit_end]
+                cov = cont_slice != 0
+                if np.count_nonzero(cov) < 2:
+                    slope_params.append({
+                        "z": z_val, "mean_x": np.nan, "mean_y": np.nan, "slope": np.nan
+                    })
+                    continue
+                grid_node = grid_slice[cov]
+                cont_node = cont_slice[cov]
+                node_mean_x = np.mean(grid_node)
+                mean_y = np.mean(cont_node)
+                dx_node = grid_node - node_mean_x
+                denom_node = np.dot(dx_node, dx_node)
+                if denom_node == 0 or mean_y == 0:
+                    slope_params.append({
+                        "z": z_val, "mean_x": np.nan, "mean_y": np.nan, "slope": np.nan
+                    })
+                    continue
+                slope = np.dot(dx_node, cont_node) / denom_node
+
+            grid_active = Forest.log_lambda_rest_frame_grid[starts[i]:ends[i]]
+            norm_line = mean_y + slope * (grid_active - node_mean_x)
+
+            if mean_y <= 0 or np.min(norm_line) <= MIN_NORM_LINE_FRACTION * mean_y:
+                logging.getLogger(__name__).warning(
+                    "Mean continuum slope not removed for z node %d (z=%g): "
+                    "the fitted line is not positive or too close to zero "
+                    "(mean %g, min %g, max %g). This mean continuum is probably "
+                    "badly constrained.",
+                    i, z_val, mean_y, np.min(norm_line), np.max(norm_line))
+                slope_params.append({
+                    "z": z_val, "mean_x": node_mean_x, "mean_y": mean_y, "slope": slope
+                })
+                continue
+
+            result[i, starts[i]:ends[i]] /= norm_line
+            slope_params.append({
+                "z": z_val, "mean_x": node_mean_x, "mean_y": mean_y, "slope": slope
+            })
+
+        return result, slope_params
+
+    def _remove_mean_cont_slope(self):
+        """Remove the slope of the mean continuum (self.mean_cont) by dividing
+        by a normalized linear fit.
+
+        Returns
+        -------
+        result: np.ndarray
         Mean continuum array with the slope removed
+
+        slope_params: list of dict
+        List of dictionaries with keys "z", "mean_x", "mean_y", "slope".
 
         Raises
         ------
         ExpectedFluxError if mean_cont does not have 1 or 2 dimensions
         """
-        if mean_cont.ndim == 1:
-            return cls._remove_mean_cont_slope_1d(mean_cont, buffer_bins)
+        if self.mean_cont.ndim == 1:
+            return self._remove_mean_cont_slope_1d()
 
-        if mean_cont.ndim == 2:
-            result = np.empty_like(mean_cont)
-            for i in range(mean_cont.shape[0]):
-                result[i] = cls._remove_mean_cont_slope_1d(mean_cont[i], buffer_bins)
-            return result
+        if self.mean_cont.ndim == 2:
+            return self._remove_mean_cont_slope_2d()
 
         raise ExpectedFluxError(
-            f"Invalid dimensions for mean_cont: {mean_cont.ndim}. "
+            f"Invalid dimensions for mean_cont: {self.mean_cont.ndim}. "
             "Expected 1D or 2D array.")
 
     def compute_mean_cont(self,
@@ -496,8 +647,9 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
 
         # remove the slope of the mean continuum
         if self.remove_slope_this_computation:
-            self.mean_cont = self._remove_mean_cont_slope(
-                self.mean_cont, buffer_bins=self.slope_buffer_bins)
+            self.mean_cont, self.slope_params = self._remove_mean_cont_slope()
+        else:
+            self.slope_params = None
 
         # update the interpolator with the mean continuum
         self.get_mean_cont = interp1d(Forest.log_lambda_rest_frame_grid,
@@ -683,8 +835,10 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
 
         # remove the slope of the mean continuum for each redshift bin
         if self.remove_slope_this_computation:
-            self.mean_cont = self._remove_mean_cont_slope(
-                self.mean_cont, buffer_bins=self.slope_buffer_bins)
+            self.mean_cont, self.slope_params = self._remove_mean_cont_slope()
+            self._log_slope_params()
+        else:
+            self.slope_params = None
 
         # update the interpolator with the mean continuum
         self.get_mean_cont = RegularGridInterpolator(
@@ -693,6 +847,26 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
             bounds_error=False,
             fill_value=0.0,
         )
+
+    def _log_slope_params(self):
+        """Log mean continuum slope parameters for each redshift node on screen."""
+        if not self.slope_params:
+            return
+        self.logger.progress(
+            "Mean continuum slope parameters (log10(Angs) wavelength):")
+        self.logger.progress(
+            " z_node      mean_x        mean_y        slope")
+        for p in self.slope_params:
+            z_val = p["z"]
+            mean_x = p["mean_x"]
+            mean_y = p["mean_y"]
+            slope = p["slope"]
+            if not np.isnan(slope):
+                self.logger.progress(
+                    f" {z_val:<10.4f} {mean_x:<13.5e} {mean_y:<13.5e} {slope:<13.5e}")
+            else:
+                self.logger.progress(
+                    f" {z_val:<10.4f} {'N/A':<13} {'N/A':<13} {'N/A':<13}")
 
     def infer_z_bins_from_data(self, forests):
         """Infer the redshift bins from the data in forests.
@@ -737,13 +911,32 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
                               axis=-1)
             mean_cont_2d = self.get_mean_cont(points).reshape(z_meshgrid.shape)
 
+            if self.slope_params is not None:
+                slope_arr = np.array([p["slope"] for p in self.slope_params], dtype=float)
+                mean_x_arr = np.array([p["mean_x"] for p in self.slope_params], dtype=float)
+                mean_y_arr = np.array([p["mean_y"] for p in self.slope_params], dtype=float)
+            else:
+                num_z = self.z_bin_edges.size
+                slope_arr = np.full(num_z, np.nan)
+                mean_x_arr = np.full(num_z, np.nan)
+                mean_y_arr = np.full(num_z, np.nan)
+
             results.write([
                 z_meshgrid,
                 log_lam_mesh_grid,
                 mean_cont_2d,
+                slope_arr,
+                mean_x_arr,
+                mean_y_arr,
             ],
-                          names=['Z_BIN_EDGE', 'LOGLAM_REST', 'MEAN_CONT'],
-                          units=['', 'log(Angstrom)', Forest.flux_units],
+                          names=[
+                              'Z_BIN_EDGE', 'LOGLAM_REST', 'MEAN_CONT',
+                              'SLOPE', 'MEANX', 'MEANY'
+                          ],
+                          units=[
+                              '', 'log(Angstrom)', Forest.flux_units,
+                              '', 'log(Angstrom)', Forest.flux_units
+                          ],
                           extname='CONT')
             results["CONT"].write_comment(
                 "2D mean quasar continuum (z, loglam)")

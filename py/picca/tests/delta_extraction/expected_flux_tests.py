@@ -4,6 +4,7 @@ import copy
 import os
 import unittest
 
+import fitsio
 import numpy as np
 from scipy.interpolate import interp1d
 
@@ -23,7 +24,7 @@ from picca.delta_extraction.expected_fluxes.dr16_expected_flux import (
 from picca.delta_extraction.expected_fluxes.true_continuum import (
     TrueContinuum, defaults as defaults_true_continuum)
 from picca.delta_extraction.expected_fluxes.mean_continuum_interp_expected_flux import (
-    MeanContinuumInterpExpectedFlux)
+    MeanContinuumInterpExpectedFlux, defaults as defaults_mean_cont)
 from picca.tests.delta_extraction.abstract_test import AbstractTest
 from picca.tests.delta_extraction.test_utils import forest1
 from picca.tests.delta_extraction.test_utils import setup_forest, reset_forest
@@ -1842,11 +1843,29 @@ class ExpectedFluxTest(AbstractTest):
         setup_forest("log")
         grid = Forest.log_lambda_rest_frame_grid
 
+        test_dir = f"{THIS_DIR}/results/"
+        config = ConfigParser()
+        config.read_dict(
+            {"expected flux": {
+                "iter out prefix": "test",
+                "out dir": test_dir,
+                "num processors": 1,
+                "interpolation type": "2D",
+                "limit z": "(2.1, 2.5)",
+                "num z bins": 2,
+                "slope buffer bins": 5,
+            }})
+        for key, value in defaults_mean_cont.items():
+            if key not in config["expected flux"]:
+                config["expected flux"][key] = str(value)
+        expected_flux = MeanContinuumInterpExpectedFlux(config["expected flux"])
+
         # 1D test: linear continuum with buffer
         slope = 0.5
         intercept = 2.0
         mean_cont_1d = intercept + slope * (grid - np.mean(grid))
-        result_1d = MeanContinuumInterpExpectedFlux._remove_mean_cont_slope(mean_cont_1d, buffer_bins=5)
+        expected_flux.mean_cont = mean_cont_1d
+        result_1d, slope_params_1d = expected_flux._remove_mean_cont_slope()
 
         # check that slope is removed over the fitted region
         fit_mask = np.zeros(grid.size, dtype=bool)
@@ -1855,12 +1874,17 @@ class ExpectedFluxTest(AbstractTest):
         self.assertAlmostEqual(p_res[0], 0.0, places=10)
         # check that mean over fitted region is normalized to 1.0
         self.assertAlmostEqual(np.mean(result_1d[fit_mask]), 1.0, places=10)
+        # check slope params
+        self.assertEqual(len(slope_params_1d), 1)
+        self.assertAlmostEqual(slope_params_1d[0]["slope"], 0.5, places=5)
+        self.assertAlmostEqual(slope_params_1d[0]["mean_y"], 2.0, places=5)
+        self.assertAlmostEqual(slope_params_1d[0]["mean_x"], np.mean(grid[5:-5]), places=5)
 
         # 1D test with partial coverage: zeros only at blue end (beginning)
         mean_cont_blue_zeros = mean_cont_1d.copy()
         mean_cont_blue_zeros[:10] = 0.0
-        result_blue_zeros = MeanContinuumInterpExpectedFlux._remove_mean_cont_slope(
-            mean_cont_blue_zeros, buffer_bins=5)
+        expected_flux.mean_cont = mean_cont_blue_zeros
+        result_blue_zeros, _ = expected_flux._remove_mean_cont_slope()
 
         # check that zero values are preserved
         self.assertTrue(np.all(result_blue_zeros[:10] == 0.0))
@@ -1875,8 +1899,8 @@ class ExpectedFluxTest(AbstractTest):
         # 1D test with partial coverage: zeros only at red end
         mean_cont_red_zeros = mean_cont_1d.copy()
         mean_cont_red_zeros[-15:] = 0.0
-        result_red_zeros = MeanContinuumInterpExpectedFlux._remove_mean_cont_slope(
-            mean_cont_red_zeros, buffer_bins=5)
+        expected_flux.mean_cont = mean_cont_red_zeros
+        result_red_zeros, _ = expected_flux._remove_mean_cont_slope()
 
         # check that zero values are preserved
         self.assertTrue(np.all(result_red_zeros[-15:] == 0.0))
@@ -1893,8 +1917,8 @@ class ExpectedFluxTest(AbstractTest):
         mean_cont_gaps[:10] = 0.0
         mean_cont_gaps[-15:] = 0.0
         mean_cont_gaps[40:50] = 0.0
-        result_gaps = MeanContinuumInterpExpectedFlux._remove_mean_cont_slope(
-            mean_cont_gaps, buffer_bins=5)
+        expected_flux.mean_cont = mean_cont_gaps
+        result_gaps, _ = expected_flux._remove_mean_cont_slope()
 
         # check that zero values are preserved and all covered bins are normalized
         covered_gaps = mean_cont_gaps != 0
@@ -1913,9 +1937,18 @@ class ExpectedFluxTest(AbstractTest):
         mean_cont_2d[2] = 3.0 + 0.4 * (grid - np.mean(grid))
         mean_cont_2d[2, -20:] = 0.0
 
-        result_2d = MeanContinuumInterpExpectedFlux._remove_mean_cont_slope(
-            mean_cont_2d, buffer_bins=5)
+        z_nodes = expected_flux.z_bin_edges
+        expected_flux.mean_cont = mean_cont_2d
+        result_2d, slope_params = expected_flux._remove_mean_cont_slope()
         self.assertEqual(result_2d.shape, mean_cont_2d.shape)
+        self.assertEqual(len(slope_params), 3)
+
+        # verify common overlap grid is [15:-25]
+        expected_common_mean_x = float(np.mean(grid[15:-25]))
+        for i, expected_slope in enumerate([0.2, 0.3, 0.4]):
+            self.assertEqual(slope_params[i]["z"], z_nodes[i])
+            self.assertAlmostEqual(slope_params[i]["mean_x"], expected_common_mean_x, places=5)
+            self.assertAlmostEqual(slope_params[i]["slope"], expected_slope, places=5)
 
         # verify bin 0
         self.assertTrue(np.all(result_2d[0, :10] == 0.0))
@@ -1931,9 +1964,95 @@ class ExpectedFluxTest(AbstractTest):
         p2 = np.polyfit(grid[5:-25], result_2d[2, 5:-25], 1)
         self.assertAlmostEqual(p2[0], 0.0, places=10)
 
+        # 2D test with one zero node (no coverage)
+        mean_cont_with_zero = mean_cont_2d.copy()
+        mean_cont_with_zero[1] = 0.0
+        expected_flux.mean_cont = mean_cont_with_zero
+        result_with_zero, params_zero = expected_flux._remove_mean_cont_slope()
+        self.assertTrue(np.all(result_with_zero[1] == 0.0))
+        self.assertTrue(np.isnan(params_zero[1]["slope"]))
+        self.assertTrue(np.isnan(params_zero[1]["mean_x"]))
+        self.assertTrue(np.isnan(params_zero[1]["mean_y"]))
+        self.assertAlmostEqual(params_zero[0]["slope"], 0.2, places=5)
+        self.assertAlmostEqual(params_zero[2]["slope"], 0.4, places=5)
+
+        # 2D test with no common overlap
+        mean_cont_no_overlap = np.zeros((2, grid.size))
+        mean_cont_no_overlap[0, :20] = 1.0
+        mean_cont_no_overlap[1, 50:70] = 1.0
+        expected_flux.mean_cont = mean_cont_no_overlap
+        result_no_overlap, params_no_overlap = expected_flux._remove_mean_cont_slope()
+        np.testing.assert_array_equal(result_no_overlap, mean_cont_no_overlap)
+        self.assertTrue(np.isnan(params_no_overlap[0]["slope"]))
+
         # Test invalid dimensions
+        expected_flux.mean_cont = np.ones((2, 2, 2))
         with self.assertRaises(ExpectedFluxError):
-            MeanContinuumInterpExpectedFlux._remove_mean_cont_slope(np.ones((2, 2, 2)))
+            expected_flux._remove_mean_cont_slope()
+
+    def test_mean_continuum_interp_slope_logging_and_fits(self):
+        """Test logging and CONT HDU column storage for MeanContinuumInterpExpectedFlux slope parameters"""
+        setup_forest("log")
+        test_dir = f"{THIS_DIR}/results/"
+        os.makedirs(test_dir, exist_ok=True)
+        test_file = f"{test_dir}/test_cont_slope.fits.gz"
+
+        config = ConfigParser()
+        config.read_dict(
+            {"expected flux": {
+                "iter out prefix": "test_cont_slope",
+                "out dir": test_dir,
+                "num processors": 1,
+                "interpolation type": "2D",
+                "limit z": "(2.0, 3.0)",
+                "num z bins": 2,
+            }})
+        for key, value in defaults_mean_cont.items():
+            if key not in config["expected flux"]:
+                config["expected flux"][key] = str(value)
+
+        expected_flux = MeanContinuumInterpExpectedFlux(config["expected flux"])
+        expected_flux._initialize_mean_continuum_arrays()
+
+        expected_flux.slope_params = [
+            {"z": 2.0, "mean_x": 3.05, "mean_y": 1.2, "slope": 0.05},
+            {"z": 2.5, "mean_x": 3.06, "mean_y": 1.1, "slope": 0.08},
+            {"z": 3.0, "mean_x": np.nan, "mean_y": np.nan, "slope": np.nan},
+        ]
+
+        expected_flux._log_slope_params()
+
+        with fitsio.FITS(test_file, 'rw', clobber=True) as results:
+            expected_flux.hdu_cont(results)
+
+        with fitsio.FITS(test_file) as results:
+            cont_data = results['CONT'].read()
+            self.assertIn('SLOPE', cont_data.dtype.names)
+            self.assertIn('MEANX', cont_data.dtype.names)
+            self.assertIn('MEANY', cont_data.dtype.names)
+            self.assertAlmostEqual(cont_data['SLOPE'][0], 0.05, places=5)
+            self.assertAlmostEqual(cont_data['MEANX'][0], 3.05, places=5)
+            self.assertAlmostEqual(cont_data['MEANY'][0], 1.2, places=5)
+            self.assertAlmostEqual(cont_data['SLOPE'][1], 0.08, places=5)
+            self.assertAlmostEqual(cont_data['MEANX'][1], 3.06, places=5)
+            self.assertAlmostEqual(cont_data['MEANY'][1], 1.1, places=5)
+            self.assertTrue(np.isnan(cont_data['SLOPE'][2]))
+            self.assertTrue(np.isnan(cont_data['MEANX'][2]))
+            self.assertTrue(np.isnan(cont_data['MEANY'][2]))
+
+        # Test case when slope_params is None
+        expected_flux.slope_params = None
+        with fitsio.FITS(test_file, 'rw', clobber=True) as results:
+            expected_flux.hdu_cont(results)
+
+        with fitsio.FITS(test_file) as results:
+            cont_data_none = results['CONT'].read()
+            self.assertTrue(np.all(np.isnan(cont_data_none['SLOPE'])))
+            self.assertTrue(np.all(np.isnan(cont_data_none['MEANX'])))
+            self.assertTrue(np.all(np.isnan(cont_data_none['MEANY'])))
+
+        if os.path.exists(test_file):
+            os.remove(test_file)
 
 if __name__ == '__main__':
     unittest.main()
