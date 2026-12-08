@@ -295,7 +295,16 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
         """
         mean_cont = self.mean_cont
 
-        empty_params = [{"z": 0.0, "mean_x": np.nan, "mean_y": np.nan, "slope": np.nan}]
+        empty_params = [{
+            "z": 0.0,
+            "is_anchor": True,
+            "mean_x_meas": np.nan,
+            "mean_y_meas": np.nan,
+            "slope_meas": np.nan,
+            "mean_x": np.nan,
+            "mean_y": np.nan,
+            "slope": np.nan,
+        }]
 
         if mean_cont.size < 2:
             return mean_cont.copy(), empty_params
@@ -355,24 +364,54 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
                 "This mean continuum is probably badly constrained.",
                 mean_y, np.min(norm_line), np.max(norm_line))
             return mean_cont.copy(), [{
-                "z": 0.0, "mean_x": mean_x, "mean_y": mean_y, "slope": slope
+                "z": 0.0,
+                "is_anchor": True,
+                "mean_x_meas": mean_x,
+                "mean_y_meas": mean_y,
+                "slope_meas": slope,
+                "mean_x": mean_x,
+                "mean_y": mean_y,
+                "slope": slope,
             }]
 
         result = mean_cont.copy()
         result[start:end] /= norm_line
         return result, [{
-            "z": 0.0, "mean_x": mean_x, "mean_y": mean_y, "slope": slope
+            "z": 0.0,
+            "is_anchor": True,
+            "mean_x_meas": mean_x,
+            "mean_y_meas": mean_y,
+            "slope_meas": slope,
+            "mean_x": mean_x,
+            "mean_y": mean_y,
+            "slope": slope,
         }]
+
+    @staticmethod
+    def _get_grid_fit_slice(fit_start, fit_end, cont_subset):
+        """Compute grid fitting variables (mean_x, dx, denom, fit_indices) for a slice."""
+        grid_slice = Forest.log_lambda_rest_frame_grid[fit_start:fit_end]
+        covered = np.all(cont_subset != 0, axis=0)
+        if np.count_nonzero(covered) >= 2:
+            grid_fit = grid_slice[covered]
+            fit_idx = np.arange(fit_start, fit_end)[covered]
+            mean_x = np.mean(grid_fit)
+            dx = grid_fit - mean_x
+            denom = np.dot(dx, dx)
+            return mean_x, dx, denom, fit_idx
+        return np.mean(grid_slice), None, 0.0, None
 
     def _remove_mean_cont_slope_2d(self):
         """Remove the slope of a 2D mean continuum (self.mean_cont) for each
-        redshift bin using a common overlap region.
+        redshift bin using anchor nodes with full coverage to map common-range
+        parameters to the full wavelength range.
 
         For each redshift node, non-zero values define its covered region. The common
         overlap region across all covered nodes is identified, and trimmed by
-        self.slope_buffer_bins on each side. A linear slope is fitted to each redshift node over
-        this common rest-frame wavelength overlap region. Each node's active region is
-        then normalized by its fitted line.
+        self.slope_buffer_bins on each side. Anchor nodes (nodes covering the full
+        range) are fitted on both the full range and the common range. The average shift
+        (full - common) in slope and mean_y across anchors is applied to non-anchor nodes.
+        Each node is then normalized across its active region using its mapped line.
 
         Returns
         -------
@@ -380,7 +419,15 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
         2D mean continuum array with slope removed and zero values preserved
 
         slope_params: list of dict
-        List of dictionaries with keys "z", "mean_x", "mean_y", "slope" for each z node.
+        List of dictionaries with keys:
+        - "z": redshift of the node
+        - "is_anchor": whether the node has full coverage
+        - "mean_x_meas": mean log10(Angs) measured on the common range
+        - "mean_y_meas": mean continuum measured on the common range
+        - "slope_meas": slope measured on the common range
+        - "mean_x": mapped mean log10(Angs) for the full range
+        - "mean_y": mapped mean continuum for the full range
+        - "slope": mapped slope for the full range
         """
         mean_cont = self.mean_cont
 
@@ -390,10 +437,16 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
         else:
             z_nodes = np.arange(num_z, dtype=float)
 
-        empty_params = [
-            {"z": z_nodes[i], "mean_x": np.nan, "mean_y": np.nan, "slope": np.nan}
-            for i in range(num_z)
-        ]
+        empty_params = [{
+            "z": z_nodes[i],
+            "is_anchor": False,
+            "mean_x_meas": np.nan,
+            "mean_y_meas": np.nan,
+            "slope_meas": np.nan,
+            "mean_x": np.nan,
+            "mean_y": np.nan,
+            "slope": np.nan,
+        } for i in range(num_z)]
 
         if num_z == 0 or num_lambda < 2:
             return mean_cont.copy(), empty_params
@@ -414,6 +467,7 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
         if valid_indices.size == 0:
             return mean_cont.copy(), empty_params
 
+        # Common overlap region across all covered nodes
         common_start = int(np.max(starts[valid_indices]))
         common_end = int(np.min(ends[valid_indices]))
 
@@ -423,96 +477,144 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
                 "fewer than 2 bins (start %d, end %d).", common_start, common_end)
             return mean_cont.copy(), empty_params
 
-        fit_start = common_start + self.slope_buffer_bins
-        fit_end = common_end - self.slope_buffer_bins
+        fit_common_start = common_start + self.slope_buffer_bins
+        fit_common_end = common_end - self.slope_buffer_bins
 
-        if fit_end - fit_start < 2:
-            fit_start = common_start
-            fit_end = common_end
+        if fit_common_end - fit_common_start < 2:
+            fit_common_start = common_start
+            fit_common_end = common_end
 
-        if fit_end - fit_start < 2:
+        if fit_common_end - fit_common_start < 2:
             logging.getLogger(__name__).warning(
                 "Mean continuum slope not removed in 2D: common overlap region after "
                 "buffer trimming has fewer than 2 bins (start %d, end %d).",
-                fit_start, fit_end)
+                fit_common_start, fit_common_end)
             return mean_cont.copy(), empty_params
 
-        grid_slice = Forest.log_lambda_rest_frame_grid[fit_start:fit_end]
-        common_covered = np.all(mean_cont[valid_indices, fit_start:fit_end] != 0, axis=0)
+        # Full coverage range across all covered nodes
+        full_start = int(np.min(starts[valid_indices]))
+        full_end = int(np.max(ends[valid_indices]))
 
-        if np.count_nonzero(common_covered) >= 2:
-            grid_fit_common = grid_slice[common_covered]
-            fit_indices_common = np.arange(fit_start, fit_end)[common_covered]
-            mean_x_common = np.mean(grid_fit_common)
-            dx_common = grid_fit_common - mean_x_common
-            denom_common = np.dot(dx_common, dx_common)
-        else:
-            grid_fit_common = None
-            fit_indices_common = None
-            mean_x_common = None
-            dx_common = None
-            denom_common = 0.0
+        anchor_indices = [
+            i for i in valid_indices
+            if starts[i] == full_start and ends[i] == full_end
+        ]
+        if len(anchor_indices) == 0:
+            max_len = max(ends[i] - starts[i] for i in valid_indices)
+            anchor_indices = [
+                i for i in valid_indices
+                if ends[i] - starts[i] == max_len
+            ]
+
+        fit_full_start = full_start + self.slope_buffer_bins
+        fit_full_end = full_end - self.slope_buffer_bins
+
+        if fit_full_end - fit_full_start < 2:
+            fit_full_start = full_start
+            fit_full_end = full_end
+
+        mean_x_common, dx_common, denom_common, fit_idx_common = self._get_grid_fit_slice(
+            fit_common_start, fit_common_end,
+            mean_cont[valid_indices, fit_common_start:fit_common_end])
+        mean_x_full, dx_full, denom_full, fit_idx_full = self._get_grid_fit_slice(
+            fit_full_start, fit_full_end,
+            mean_cont[anchor_indices, fit_full_start:fit_full_end])
+
+        # Fit all nodes on common range, and anchor nodes on full range
+        slope_meas = np.full(num_z, np.nan)
+        mean_y_meas = np.full(num_z, np.nan)
+        slope_full_anchors = {}
+        mean_y_full_anchors = {}
+
+        if dx_common is not None and denom_common > 0:
+            for i in valid_indices:
+                cf = mean_cont[i, fit_idx_common]
+                my = np.mean(cf)
+                if my != 0:
+                    mean_y_meas[i] = my
+                    slope_meas[i] = np.dot(dx_common, cf) / denom_common
+
+        if dx_full is not None and denom_full > 0:
+            for k in anchor_indices:
+                cf = mean_cont[k, fit_idx_full]
+                my = np.mean(cf)
+                if my != 0:
+                    mean_y_full_anchors[k] = my
+                    slope_full_anchors[k] = np.dot(dx_full, cf) / denom_full
+
+        # Average shifts across anchor nodes (full - common)
+        slope_diffs = [
+            slope_full_anchors[k] - slope_meas[k]
+            for k in anchor_indices
+            if k in slope_full_anchors and not np.isnan(slope_meas[k])
+        ]
+        mean_y_diffs = [
+            mean_y_full_anchors[k] - mean_y_meas[k]
+            for k in anchor_indices
+            if k in mean_y_full_anchors and not np.isnan(mean_y_meas[k])
+        ]
+
+        delta_slope = np.mean(slope_diffs) if slope_diffs else 0.0
+        delta_mean_y = np.mean(mean_y_diffs) if mean_y_diffs else 0.0
 
         result = mean_cont.copy()
         slope_params = []
 
         for i in range(num_z):
             z_val = z_nodes[i]
-            if not has_coverage[i]:
+            if not has_coverage[i] or np.isnan(slope_meas[i]):
                 slope_params.append({
-                    "z": z_val, "mean_x": np.nan, "mean_y": np.nan, "slope": np.nan
+                    "z": z_val,
+                    "is_anchor": False,
+                    "mean_x_meas": np.nan,
+                    "mean_y_meas": np.nan,
+                    "slope_meas": np.nan,
+                    "mean_x": np.nan,
+                    "mean_y": np.nan,
+                    "slope": np.nan,
                 })
                 continue
 
-            if grid_fit_common is not None and denom_common > 0:
-                cont_fit = mean_cont[i, fit_indices_common]
-                mean_y = np.mean(cont_fit)
-                if mean_y == 0:
-                    slope_params.append({
-                        "z": z_val, "mean_x": np.nan, "mean_y": np.nan, "slope": np.nan
-                    })
-                    continue
-                slope = np.dot(dx_common, cont_fit) / denom_common
-                node_mean_x = mean_x_common
+            is_anchor = i in anchor_indices and i in slope_full_anchors
+            if is_anchor:
+                slope_mapped = slope_full_anchors[i]
+                mean_y_mapped = mean_y_full_anchors[i]
             else:
-                cont_slice = mean_cont[i, fit_start:fit_end]
-                cov = cont_slice != 0
-                if np.count_nonzero(cov) < 2:
-                    slope_params.append({
-                        "z": z_val, "mean_x": np.nan, "mean_y": np.nan, "slope": np.nan
-                    })
-                    continue
-                grid_node = grid_slice[cov]
-                cont_node = cont_slice[cov]
-                node_mean_x = np.mean(grid_node)
-                mean_y = np.mean(cont_node)
-                dx_node = grid_node - node_mean_x
-                denom_node = np.dot(dx_node, dx_node)
-                if denom_node == 0 or mean_y == 0:
-                    slope_params.append({
-                        "z": z_val, "mean_x": np.nan, "mean_y": np.nan, "slope": np.nan
-                    })
-                    continue
-                slope = np.dot(dx_node, cont_node) / denom_node
+                slope_mapped = slope_meas[i] + delta_slope
+                mean_y_mapped = mean_y_meas[i] + delta_mean_y
 
             grid_active = Forest.log_lambda_rest_frame_grid[starts[i]:ends[i]]
-            norm_line = mean_y + slope * (grid_active - node_mean_x)
+            norm_line = mean_y_mapped + slope_mapped * (grid_active - mean_x_full)
 
-            if mean_y <= 0 or np.min(norm_line) <= MIN_NORM_LINE_FRACTION * mean_y:
+            if mean_y_mapped <= 0 or np.min(norm_line) <= MIN_NORM_LINE_FRACTION * mean_y_mapped:
                 logging.getLogger(__name__).warning(
                     "Mean continuum slope not removed for z node %d (z=%g): "
                     "the fitted line is not positive or too close to zero "
                     "(mean %g, min %g, max %g). This mean continuum is probably "
                     "badly constrained.",
-                    i, z_val, mean_y, np.min(norm_line), np.max(norm_line))
+                    i, z_val, mean_y_mapped, np.min(norm_line), np.max(norm_line))
                 slope_params.append({
-                    "z": z_val, "mean_x": node_mean_x, "mean_y": mean_y, "slope": slope
+                    "z": z_val,
+                    "is_anchor": is_anchor,
+                    "mean_x_meas": mean_x_common,
+                    "mean_y_meas": mean_y_meas[i],
+                    "slope_meas": slope_meas[i],
+                    "mean_x": mean_x_full,
+                    "mean_y": mean_y_mapped,
+                    "slope": slope_mapped,
                 })
                 continue
 
             result[i, starts[i]:ends[i]] /= norm_line
             slope_params.append({
-                "z": z_val, "mean_x": node_mean_x, "mean_y": mean_y, "slope": slope
+                "z": z_val,
+                "is_anchor": is_anchor,
+                "mean_x_meas": mean_x_common,
+                "mean_y_meas": mean_y_meas[i],
+                "slope_meas": slope_meas[i],
+                "mean_x": mean_x_full,
+                "mean_y": mean_y_mapped,
+                "slope": slope_mapped,
             })
 
         return result, slope_params
@@ -855,18 +957,22 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
         self.logger.progress(
             "Mean continuum slope parameters (log10(Angs) wavelength):")
         self.logger.progress(
-            " z_node      mean_x        mean_y        slope")
+            " z_node      slope_meas    slope_map     mean_y_meas   mean_y_map    mean_x_map    anchor")
         for p in self.slope_params:
             z_val = p["z"]
-            mean_x = p["mean_x"]
-            mean_y = p["mean_y"]
-            slope = p["slope"]
-            if not np.isnan(slope):
+            anchor_str = "yes" if p.get("is_anchor", False) else "no"
+            slope_m = p.get("slope_meas", np.nan)
+            slope_map = p.get("slope", np.nan)
+            my_meas = p.get("mean_y_meas", np.nan)
+            my_map = p.get("mean_y", np.nan)
+            mx_map = p.get("mean_x", np.nan)
+            if not np.isnan(slope_map):
                 self.logger.progress(
-                    f" {z_val:<10.4f} {mean_x:<13.5e} {mean_y:<13.5e} {slope:<13.5e}")
+                    f" {z_val:<10.4f} {slope_m:<13.5e} {slope_map:<13.5e} "
+                    f"{my_meas:<13.5e} {my_map:<13.5e} {mx_map:<13.5e} {anchor_str}")
             else:
                 self.logger.progress(
-                    f" {z_val:<10.4f} {'N/A':<13} {'N/A':<13} {'N/A':<13}")
+                    f" {z_val:<10.4f} {'N/A':<13} {'N/A':<13} {'N/A':<13} {'N/A':<13} {'N/A':<13} {anchor_str}")
 
     def infer_z_bins_from_data(self, forests):
         """Infer the redshift bins from the data in forests.
@@ -915,11 +1021,20 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
                 slope_arr = np.array([p["slope"] for p in self.slope_params], dtype=float)
                 mean_x_arr = np.array([p["mean_x"] for p in self.slope_params], dtype=float)
                 mean_y_arr = np.array([p["mean_y"] for p in self.slope_params], dtype=float)
+                slope_meas_arr = np.array(
+                    [p.get("slope_meas", np.nan) for p in self.slope_params], dtype=float)
+                mean_x_meas_arr = np.array(
+                    [p.get("mean_x_meas", np.nan) for p in self.slope_params], dtype=float)
+                mean_y_meas_arr = np.array(
+                    [p.get("mean_y_meas", np.nan) for p in self.slope_params], dtype=float)
             else:
                 num_z = self.z_bin_edges.size
                 slope_arr = np.full(num_z, np.nan)
                 mean_x_arr = np.full(num_z, np.nan)
                 mean_y_arr = np.full(num_z, np.nan)
+                slope_meas_arr = np.full(num_z, np.nan)
+                mean_x_meas_arr = np.full(num_z, np.nan)
+                mean_y_meas_arr = np.full(num_z, np.nan)
 
             results.write([
                 z_meshgrid,
@@ -928,14 +1043,19 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
                 slope_arr,
                 mean_x_arr,
                 mean_y_arr,
+                slope_meas_arr,
+                mean_x_meas_arr,
+                mean_y_meas_arr,
             ],
                           names=[
                               'Z_BIN_EDGE', 'LOGLAM_REST', 'MEAN_CONT',
-                              'SLOPE', 'MEANX', 'MEANY'
+                              'SLOPE', 'MEANX', 'MEANY',
+                              'SLOPE_MEAS', 'MEANX_MEAS', 'MEANY_MEAS',
                           ],
                           units=[
                               '', 'log(Angstrom)', Forest.flux_units,
-                              '', 'log(Angstrom)', Forest.flux_units
+                              '', 'log(Angstrom)', Forest.flux_units,
+                              '', 'log(Angstrom)', Forest.flux_units,
                           ],
                           extname='CONT')
             results["CONT"].write_comment(

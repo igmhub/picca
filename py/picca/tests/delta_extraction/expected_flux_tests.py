@@ -1943,26 +1943,32 @@ class ExpectedFluxTest(AbstractTest):
         self.assertEqual(result_2d.shape, mean_cont_2d.shape)
         self.assertEqual(len(slope_params), 3)
 
-        # verify common overlap grid is [15:-25]
+        # verify common overlap grid is [15:-25], full range grid is [5:-5]
         expected_common_mean_x = float(np.mean(grid[15:-25]))
+        expected_full_mean_x = float(np.mean(grid[5:-5]))
         for i, expected_slope in enumerate([0.2, 0.3, 0.4]):
             self.assertEqual(slope_params[i]["z"], z_nodes[i])
-            self.assertAlmostEqual(slope_params[i]["mean_x"], expected_common_mean_x, places=5)
+            self.assertAlmostEqual(slope_params[i]["mean_x_meas"], expected_common_mean_x, places=5)
+            self.assertAlmostEqual(slope_params[i]["mean_x"], expected_full_mean_x, places=5)
+            self.assertAlmostEqual(slope_params[i]["slope_meas"], expected_slope, places=5)
             self.assertAlmostEqual(slope_params[i]["slope"], expected_slope, places=5)
+        self.assertTrue(slope_params[1]["is_anchor"])
+        self.assertFalse(slope_params[0]["is_anchor"])
+        self.assertFalse(slope_params[2]["is_anchor"])
 
         # verify bin 0
         self.assertTrue(np.all(result_2d[0, :10] == 0.0))
         p0 = np.polyfit(grid[15:-5], result_2d[0, 15:-5], 1)
-        self.assertAlmostEqual(p0[0], 0.0, places=10)
+        self.assertAlmostEqual(p0[0], 0.0, places=4)
 
-        # verify bin 1
+        # verify bin 1 (anchor: exact full range normalization)
         p1 = np.polyfit(grid[5:-5], result_2d[1, 5:-5], 1)
         self.assertAlmostEqual(p1[0], 0.0, places=10)
 
         # verify bin 2
         self.assertTrue(np.all(result_2d[2, -20:] == 0.0))
         p2 = np.polyfit(grid[5:-25], result_2d[2, 5:-25], 1)
-        self.assertAlmostEqual(p2[0], 0.0, places=10)
+        self.assertAlmostEqual(p2[0], 0.0, places=4)
 
         # 2D test with one zero node (no coverage)
         mean_cont_with_zero = mean_cont_2d.copy()
@@ -2015,9 +2021,12 @@ class ExpectedFluxTest(AbstractTest):
         expected_flux._initialize_mean_continuum_arrays()
 
         expected_flux.slope_params = [
-            {"z": 2.0, "mean_x": 3.05, "mean_y": 1.2, "slope": 0.05},
-            {"z": 2.5, "mean_x": 3.06, "mean_y": 1.1, "slope": 0.08},
-            {"z": 3.0, "mean_x": np.nan, "mean_y": np.nan, "slope": np.nan},
+            {"z": 2.0, "is_anchor": False, "mean_x_meas": 3.06, "mean_y_meas": 1.15, "slope_meas": 0.06,
+             "mean_x": 3.05, "mean_y": 1.2, "slope": 0.05},
+            {"z": 2.5, "is_anchor": True, "mean_x_meas": 3.06, "mean_y_meas": 1.1, "slope_meas": 0.08,
+             "mean_x": 3.05, "mean_y": 1.1, "slope": 0.08},
+            {"z": 3.0, "is_anchor": False, "mean_x_meas": np.nan, "mean_y_meas": np.nan, "slope_meas": np.nan,
+             "mean_x": np.nan, "mean_y": np.nan, "slope": np.nan},
         ]
 
         expected_flux._log_slope_params()
@@ -2030,11 +2039,15 @@ class ExpectedFluxTest(AbstractTest):
             self.assertIn('SLOPE', cont_data.dtype.names)
             self.assertIn('MEANX', cont_data.dtype.names)
             self.assertIn('MEANY', cont_data.dtype.names)
+            self.assertIn('SLOPE_MEAS', cont_data.dtype.names)
+            self.assertIn('MEANX_MEAS', cont_data.dtype.names)
+            self.assertIn('MEANY_MEAS', cont_data.dtype.names)
             self.assertAlmostEqual(cont_data['SLOPE'][0], 0.05, places=5)
             self.assertAlmostEqual(cont_data['MEANX'][0], 3.05, places=5)
             self.assertAlmostEqual(cont_data['MEANY'][0], 1.2, places=5)
+            self.assertAlmostEqual(cont_data['SLOPE_MEAS'][0], 0.06, places=5)
             self.assertAlmostEqual(cont_data['SLOPE'][1], 0.08, places=5)
-            self.assertAlmostEqual(cont_data['MEANX'][1], 3.06, places=5)
+            self.assertAlmostEqual(cont_data['MEANX'][1], 3.05, places=5)
             self.assertAlmostEqual(cont_data['MEANY'][1], 1.1, places=5)
             self.assertTrue(np.isnan(cont_data['SLOPE'][2]))
             self.assertTrue(np.isnan(cont_data['MEANX'][2]))
