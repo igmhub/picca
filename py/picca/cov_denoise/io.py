@@ -17,7 +17,8 @@ workflow:
   1. picca_denoise_fit_classifier.py --sample DR1 --out model_dr1.npz
        Fits the classifier on the training mocks and saves a model.
   2. picca_denoise_pipeline.py --model model_dr1.npz --out run_dr1
-       Denoises all train + test mocks and saves diagnostics.
+       Denoises all train + test mocks and saves diagnostics. Add
+       --heldout-sample to also test on mock suites the model never saw.
   3. picca_denoise_cov.py --sample DR1 --in data_cov.fits --out denoised.fits
        Denoises one covariance matrix (e.g. the data) with a fitted model.
      Or in Python:
@@ -37,6 +38,8 @@ paths config:
     train_only_regex =              # optional, see --show-config
     ref_corr = /path/to/ref.fits    # optional, or use --ref-corr
     model = /path/to/model.npz      # optional, set after fitting
+    # paths_from = DR1              # optional: take [DR1.<type>] paths for
+                                    # types without their own section
 
     [DR2.london]
     noisy_glob = /path/to/london/noisy/*.fits
@@ -169,6 +172,10 @@ def load_sample_paths(sample, paths_config=None):
     needs to contain the sections/options that change. Environment variables
     and ~ are expanded.
 
+    If the sample section sets `paths_from = <OTHER>`, a mock type without
+    its own [<SAMPLE>.<type>] section takes noisy_glob and clean_cov from
+    [<OTHER>.<type>]. This lets test samples reuse another sample's files.
+
     Returns:
         dict with keys
             'sample': normalized sample name
@@ -207,10 +214,15 @@ def load_sample_paths(sample, paths_config=None):
         if section.get(option):
             paths[option] = _expand(section[option])
 
+    paths_from = section.get("paths_from", "").upper()
     for mock_type in mock_types:
         name = f"{sample}.{mock_type}"
+        if not cfg.has_section(name) and paths_from:
+            name = f"{paths_from}.{mock_type}"
         if not cfg.has_section(name):
-            raise ValueError(f"Missing section [{name}] for mock type "
+            looked = f"[{sample}.{mock_type}]" + (
+                f" or [{paths_from}.{mock_type}]" if paths_from else "")
+            raise ValueError(f"No section {looked} for mock type "
                              f"'{mock_type}' of sample {sample}")
         for option in ("noisy_glob", "clean_cov"):
             if not cfg[name].get(option):

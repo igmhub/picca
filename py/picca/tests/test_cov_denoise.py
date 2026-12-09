@@ -93,6 +93,24 @@ class TestCovDenoise(unittest.TestCase):
             picca_denoise_fit_classifier.main(["--show-config"])
         self.assertEqual(context.exception.code, 0)
 
+    def test_paths_from(self):
+        """A sample can reuse another sample's paths for its mock types."""
+        config_path = os.path.join(self.tmp, "subset.ini")
+        with open(config_path, "w", encoding="utf-8") as file:
+            with open(self.config_path, encoding="utf-8") as base:
+                file.write(base.read())
+            file.write("\n[SUBSET]\nmock_types = typeb\npaths_from = toy\n")
+        paths = load_sample_paths("subset", config_path)
+        base_paths = load_sample_paths("TOY", self.config_path)
+        self.assertEqual(paths["mock_types"], ["typeb"])
+        self.assertEqual(paths["clean_cov"]["typeb"],
+                         base_paths["clean_cov"]["typeb"])
+        self.assertEqual(paths["train_only_regex"], "")  # not inherited
+        with open(config_path, "a", encoding="utf-8") as file:
+            file.write("\n[MISSING]\nmock_types = typez\npaths_from = TOY\n")
+        with self.assertRaises(ValueError):
+            load_sample_paths("MISSING", config_path)
+
     def test_unknown_sample(self):
         """A sample missing from the config gives a clear error."""
         with self.assertRaises(ValueError):
@@ -168,6 +186,74 @@ class TestCovDenoise(unittest.TestCase):
         with self.assertRaises(SystemExit):  # refuses to overwrite its input
             picca_denoise_cov.main(["--model", model_path, "--in", in_path,
                                     "--out", in_path])
+
+    def test_heldout_suite(self):
+        """A suite left out of the model is denoised and reported separately."""
+        # Third mock type, defined only in a separate held-out config
+        bins = np.arange(N_BINS)
+        corr = np.exp(-np.abs(bins[:, None] - bins[None, :]) / 4.5)
+        clean_path = os.path.join(self.tmp, "typec", "clean.fits")
+        _write_cov(clean_path, corr)
+        chol = np.linalg.cholesky(corr)
+        rng = np.random.default_rng(7)
+        for j in range(5):
+            _write_cov(os.path.join(self.tmp, "typec", "noisy", f"cov_stack{j}.fits"),
+                       np.cov(chol @ rng.standard_normal((N_BINS, 200))))
+        heldout_config = os.path.join(self.tmp, "heldout.ini")
+        with open(heldout_config, "w", encoding="utf-8") as file:
+            file.write(f"[HELDOUT]\nmock_types = typec\n\n[HELDOUT.typec]\n"
+                       f"noisy_glob = {self.tmp}/typec/noisy/*.fits\n"
+                       f"clean_cov = {clean_path}\n")
+
+        model_path = os.path.join(self.tmp, "model.npz")
+        out_prefix = os.path.join(self.tmp, "run")
+        picca_denoise_fit_classifier.main([
+            "--sample", "TOY", "--paths-config", self.config_path,
+            "--ref-corr", self.ref_path, "--out", model_path, "--nproc", "2"])
+        picca_denoise_pipeline.main([
+            "--model", model_path, "--paths-config", self.config_path,
+            "--heldout-config", heldout_config, "--heldout-sample", "heldout",
+            "--out", out_prefix, "--nproc", "2",
+            "--test-cov-output", os.path.join(self.tmp, "denoised")])
+
+        stats = np.load(out_prefix + "_stats.npz", allow_pickle=True)
+        self.assertEqual(len(stats["ho_paths"]), 5)
+        self.assertTrue(np.all(stats["ho_true_keys"] == "typec"))
+        self.assertEqual(stats["ho_weights"].shape, (5, len(MOCK_TYPES)))
+        self.assertTrue(np.all(np.isfinite(stats["ho_mse_final"])))
+        for out_path in stats["ho_out_paths"]:
+            self.assertIn(os.path.join("typec", "heldout"), out_path)
+            self.assertTrue(os.path.isfile(out_path))
+        # Train/test results are the same as without the held-out suite
+        self.assertEqual(len(stats["te_paths"]), 2 * round(0.2 * 12))
+        with open(out_prefix + "_accuracy.txt", encoding="utf-8") as file:
+            self.assertIn("Held-out types", file.read())
+
+        # Only the held-out suite: same results, no train/test arrays
+        only_prefix = os.path.join(self.tmp, "run_ho")
+        picca_denoise_pipeline.main([
+            "--model", model_path, "--paths-config", self.config_path,
+            "--heldout-config", heldout_config, "--heldout-sample", "heldout",
+            "--splits", "heldout", "--out", only_prefix, "--nproc", "2"])
+        only = np.load(only_prefix + "_stats.npz", allow_pickle=True)
+        self.assertFalse(any(k.startswith(("tr_", "te_")) for k in only.files))
+        for key in ("ho_paths", "ho_KL_final", "ho_mse_final", "ho_weights"):
+            np.testing.assert_array_equal(only[key], stats[key])
+        with self.assertRaises(SystemExit):  # heldout split needs a sample
+            picca_denoise_pipeline.main([
+                "--model", model_path, "--paths-config", self.config_path,
+                "--splits", "heldout", "--out", only_prefix, "--nproc", "2"])
+
+        # A held-out type that the model was trained on is refused
+        with open(heldout_config, "a", encoding="utf-8") as file:
+            file.write(f"\n[BAD]\nmock_types = typea\n\n[BAD.typea]\n"
+                       f"noisy_glob = {self.tmp}/typea/noisy/*.fits\n"
+                       f"clean_cov = {self.tmp}/typea/clean.fits\n")
+        with self.assertRaises(ValueError):
+            picca_denoise_pipeline.main([
+                "--model", model_path, "--paths-config", self.config_path,
+                "--heldout-config", heldout_config, "--heldout-sample", "BAD",
+                "--out", out_prefix, "--nproc", "2"])
 
     def test_pipeline_rejects_changed_inputs(self):
         """The pipeline refuses to run if the training set changed."""

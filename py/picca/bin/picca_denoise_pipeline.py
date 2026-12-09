@@ -12,11 +12,20 @@ For each matrix:
   4. Project and reconstruct the noisy residual; add it back.
   5. KL divergence vs clean for the final matrix.
 
+Held-out suites: with --heldout-sample, every noisy matrix of the mock types
+in that sample is also denoised and compared to its own clean matrix. These
+types must not be in the model: they test the model on suites it has never
+seen (not in the reference, the classifier or the clean residuals). The
+held-out sample can be defined in a separate .ini given with --heldout-config.
+
 Outputs:
-  <out>_stats.npz    : per-matrix diagnostics for the train and test sets
-  <out>_accuracy.txt : classifier accuracy summary
-  <test-cov-output>/<mock_type>/test/*.fits : denoised test covariances
-                                              (only with --test-cov-output)
+  <out>_stats.npz    : per-matrix diagnostics for the train, test and
+                       held-out sets (prefixes tr_, te_, ho_)
+  <out>_accuracy.txt : classifier accuracy summary, and which model type
+                       each held-out type is classified as
+  <test-cov-output>/<mock_type>/test/*.fits    : denoised test covariances
+  <test-cov-output>/<mock_type>/heldout/*.fits : denoised held-out covariances
+                                                 (only with --test-cov-output)
 
 Memory: each worker holds several n x n float64 matrices (~4.5 GB for
 n = 7500). Use --nproc 64 or fewer on a 512 GB node.
@@ -24,6 +33,9 @@ n = 7500). Use --nproc 64 or fewer on a 512 GB node.
 Example:
     picca_denoise_pipeline.py --model denoise_model_dr1.npz \\
         --out denoise_run_dr1 --nproc 64 --test-cov-output denoised/
+    picca_denoise_pipeline.py --paths-config tests.ini \\
+        --model model_noifaeql.npz --out run_noifaeql \\
+        --heldout-config heldout.ini --heldout-sample HELDOUT-IFAEQL
 """
 import argparse
 import multiprocessing as mp
@@ -126,7 +138,7 @@ def _pipeline_worker(args):
                   mse_final=stats[2], npd_corrected_final=npd)
 
     result["out_path"] = ""
-    if split == "test" and _TEST_COV_OUTDIR is not None:
+    if split in ("test", "heldout") and _TEST_COV_OUTDIR is not None:
         out_dir = os.path.join(_TEST_COV_OUTDIR, key, split)
         os.makedirs(out_dir, exist_ok=True)
         out_path = os.path.join(out_dir, os.path.basename(path))
@@ -148,6 +160,31 @@ def _accuracy_lines(split_name, hard, true_keys, unique_keys):
         lines.append(f"  {key}: {correct}/{len(idx)} "
                      f"({100 * correct / len(idx):.1f}%)")
     return lines
+
+
+def _heldout_lines(hard, true_keys):
+    """How often each held-out type is classified as each model type."""
+    lines = ["Held-out types (nearest model type):"]
+    for key in sorted(set(true_keys)):
+        preds = [h for h, t in zip(hard, true_keys) if t == key]
+        counts = ", ".join(f"{p}: {preds.count(p)}" for p in sorted(set(preds)))
+        lines.append(f"  {key} ({len(preds)}): {counts}")
+    return lines
+
+
+def _load_heldout(args, parser, model_keys):
+    """Paths of the held-out sample, checked to be unseen by the model."""
+    if args.heldout_sample is None:
+        if args.heldout_config is not None:
+            parser.error("--heldout-config requires --heldout-sample")
+        return None
+    config = args.heldout_config or args.paths_config
+    heldout_paths = load_sample_paths(args.heldout_sample, config)
+    overlap = sorted(set(heldout_paths["mock_types"]) & set(model_keys))
+    if overlap:
+        raise ValueError(f"Held-out mock types {overlap} are also in the model "
+                         f"({model_keys}); held-out types must be unseen")
+    return heldout_paths
 
 
 def _stack_results(results, keys, unique_keys, prefix, include_out_paths):
@@ -186,8 +223,21 @@ def main(cmdargs=None):
                         help="Number of worker processes (see memory note in "
                              "the script docstring)")
     parser.add_argument("--test-cov-output", type=str, default=None,
-                        help="Directory for denoised test covariances, written "
-                             "to <dir>/<mock_type>/test/. Not saved if unset")
+                        help="Directory for denoised test (and held-out) "
+                             "covariances, written to <dir>/<mock_type>/test/ "
+                             "and <dir>/<mock_type>/heldout/. Not saved if unset")
+    parser.add_argument("--heldout-sample", type=str, default=None,
+                        help="Also denoise all noisy matrices of the mock types "
+                             "in this sample, which must not be in the model")
+    parser.add_argument("--heldout-config", type=str, default=None,
+                        help=".ini defining --heldout-sample, layered on the "
+                             "default paths config. Defaults to --paths-config")
+    parser.add_argument("--splits", nargs="+", default=None,
+                        choices=["train", "test", "heldout"],
+                        help="Which sets to denoise. Default: train and test, "
+                             "plus heldout with --heldout-sample. E.g. "
+                             "'--splits heldout' skips the training and test "
+                             "mocks")
     parser.add_argument("--print-every", type=int, default=10,
                         help="Progress print interval")
     args = parser.parse_args(cmdargs)
@@ -215,14 +265,25 @@ def main(cmdargs=None):
     if sample_paths["mock_types"] != clf.unique_keys:
         raise ValueError(f"Mock types in paths config {sample_paths['mock_types']}"
                          f" do not match the model groups {clf.unique_keys}")
+    heldout_paths = _load_heldout(args, parser, clf.unique_keys)
+    if args.splits is None:
+        run_splits = ["train", "test"] + (["heldout"] if heldout_paths else [])
+    else:
+        run_splits = list(dict.fromkeys(args.splits))
+        if "heldout" in run_splits and heldout_paths is None:
+            parser.error("--splits heldout requires --heldout-sample")
 
     userprint("Loading clean covariance matrices...")
     clean_corr, clean_var = {}, {}
-    for key in clf.unique_keys:
-        cov = read_cov(sample_paths["clean_cov"][key])
+    clean_paths = dict(sample_paths["clean_cov"])
+    if heldout_paths is not None:
+        clean_paths.update(heldout_paths["clean_cov"])
+    for key, path in clean_paths.items():
+        cov = read_cov(path)
         clean_var[key] = np.diagonal(cov).copy()
         clean_corr[key] = corr_matrix(cov)
-        userprint(f"  {key}: {sample_paths['clean_cov'][key]}")
+        tag = "" if key in clf.unique_keys else " (held out)"
+        userprint(f"  {key}{tag}: {path}")
     userprint()
 
     # Same split as when fitting, checked against the stored training set
@@ -234,8 +295,14 @@ def main(cmdargs=None):
         raise ValueError("The training set rebuilt from the paths config does "
                          "not match the one stored in the model. Check that "
                          "the noisy files have not changed since fitting.")
-    n_train, n_test = len(train), len(test)
-    userprint(f"Train: {n_train}  |  Test: {n_test}\n")
+    heldout = []
+    if heldout_paths is not None:
+        for key, paths in glob_noisy_paths(heldout_paths).items():
+            heldout.extend((p, key) for p in paths)
+    n_train, n_test, n_heldout = len(train), len(test), len(heldout)
+    userprint(f"Train: {n_train}  |  Test: {n_test}  |  "
+              f"Held out: {n_heldout}")
+    userprint(f"Denoising: {', '.join(run_splits)}\n")
 
     if args.test_cov_output is not None:
         userprint(f"Denoised test covariances -> {args.test_cov_output}\n")
@@ -246,10 +313,11 @@ def main(cmdargs=None):
     _CLEAN_CORR, _CLEAN_VAR = clean_corr, clean_var
     _SMOOTH_PEV, _TEST_COV_OUTDIR = smooth_pev, args.test_cov_output
 
-    # Denoise train + test in one pass
-    work = ([(i, p, k, "train") for i, (p, k) in enumerate(train)]
-            + [(i, p, k, "test") for i, (p, k) in enumerate(test)])
-    results = {"train": [None] * n_train, "test": [None] * n_test}
+    # Denoise the selected sets in one pass
+    split_lists = {"train": train, "test": test, "heldout": heldout}
+    work = [(i, p, k, split) for split in run_splits
+            for i, (p, k) in enumerate(split_lists[split])]
+    results = {split: [None] * len(split_lists[split]) for split in run_splits}
     n_total = len(work)
     userprint(f"Denoising {n_total} matrices ({n_workers} workers)...")
     t_start = time.time()
@@ -268,23 +336,32 @@ def main(cmdargs=None):
 
     unique_keys = clf.unique_keys
     arrays = {}
-    arrays.update(_stack_results(results["train"], [k for _, k in train],
-                                 unique_keys, "tr", include_out_paths=False))
-    arrays.update(_stack_results(results["test"], [k for _, k in test],
-                                 unique_keys, "te", include_out_paths=True))
+    splits = []
+    for split, prefix, split_name in (("train", "tr", "Training"),
+                                      ("test", "te", "Testing"),
+                                      ("heldout", "ho", "Held out")):
+        if split not in results or not results[split]:
+            continue
+        arrays.update(_stack_results(
+            results[split], [k for _, k in split_lists[split]], unique_keys,
+            prefix, include_out_paths=(split != "train")))
+        splits.append((prefix, split_name))
 
     # Classifier accuracy (on the same pseudo-eigenvalues used to classify)
     accuracy_lines = []
-    for prefix, split_name in (("tr", "Training"), ("te", "Testing")):
+    for prefix, split_name in splits:
         hard = clf.predict_hard(arrays[f"{prefix}_pev_smooth"])
         arrays[f"{prefix}_hard_pred"] = np.array(hard, dtype=object)
-        accuracy_lines += _accuracy_lines(split_name, hard,
-                                          list(arrays[f"{prefix}_true_keys"]),
-                                          unique_keys) + [""]
+        true_keys = list(arrays[f"{prefix}_true_keys"])
+        if prefix == "ho":
+            accuracy_lines += _heldout_lines(hard, true_keys) + [""]
+        else:
+            accuracy_lines += _accuracy_lines(split_name, hard, true_keys,
+                                              unique_keys) + [""]
     userprint("\n".join(accuracy_lines))
 
     userprint("Non-positive-definite matrices (corrected):")
-    for prefix, split_name in (("tr", "Training"), ("te", "Testing")):
+    for prefix, split_name in splits:
         userprint(f"  {split_name}: "
                   f"{int(arrays[f'{prefix}_npd_corrected_initial'].sum())} "
                   f"initial recon, "
@@ -295,7 +372,9 @@ def main(cmdargs=None):
     arrays.update(group_key_order=np.array(unique_keys, dtype=object),
                   clf_weights=clf.weights, V=basis,
                   smooth_pev=np.array(smooth_pev), sample=np.array(sample),
-                  n=np.array(n))
+                  n=np.array(n), splits=np.array(run_splits))
+    if heldout_paths is not None:
+        arrays["heldout_sample"] = np.array(heldout_paths["sample"])
     np.savez(args.out + "_stats.npz", **arrays)
     userprint(f"Stats saved to {args.out}_stats.npz")
 
