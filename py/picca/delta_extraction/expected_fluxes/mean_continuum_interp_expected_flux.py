@@ -584,7 +584,10 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
                 mean_y_mapped = mean_y_meas[i] + delta_mean_y
 
             grid_active = Forest.log_lambda_rest_frame_grid[starts[i]:ends[i]]
-            norm_line = mean_y_mapped + slope_mapped * (grid_active - mean_x_full)
+            # building the normalization line from the full range parameters cause
+            # problems with negative continua. Thus, we use the common range parameters
+            # but changing the slope to the mapped slope. 
+            norm_line = mean_y_meas + slope_mapped * (grid_active - mean_x_common)
 
             if mean_y_mapped <= 0 or np.min(norm_line) <= MIN_NORM_LINE_FRACTION * mean_y_mapped:
                 logging.getLogger(__name__).warning(
