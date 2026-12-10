@@ -586,16 +586,16 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
             grid_active = Forest.log_lambda_rest_frame_grid[starts[i]:ends[i]]
             # building the normalization line from the full range parameters cause
             # problems with negative continua. Thus, we use the common range parameters
-            # but changing the slope to the mapped slope. 
-            norm_line = mean_y_meas + slope_mapped * (grid_active - mean_x_common)
+            # but changing the slope to the mapped slope.
+            norm_line = mean_y_meas[i] + slope_mapped * (grid_active - mean_x_common)
 
-            if mean_y_mapped <= 0 or np.min(norm_line) <= MIN_NORM_LINE_FRACTION * mean_y_mapped:
+            if mean_y_meas[i] <= 0 or np.min(norm_line) <= MIN_NORM_LINE_FRACTION * mean_y_meas[i]:
                 logging.getLogger(__name__).warning(
                     "Mean continuum slope not removed for z node %d (z=%g): "
                     "the fitted line is not positive or too close to zero "
                     "(mean %g, min %g, max %g). This mean continuum is probably "
                     "badly constrained.",
-                    i, z_val, mean_y_mapped, np.min(norm_line), np.max(norm_line))
+                    i, z_val, mean_y_meas[i], np.min(norm_line), np.max(norm_line))
                 slope_params.append({
                     "z": z_val,
                     "is_anchor": is_anchor,
