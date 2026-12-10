@@ -358,7 +358,7 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
         # amplify the noise and can make the iterations diverge.
         # Leave the mean continuum unchanged in that case.
         if mean_y <= 0 or np.min(norm_line) <= MIN_NORM_LINE_FRACTION * mean_y:
-            logging.getLogger(__name__).warning(
+            self.logger.warning(
                 "Mean continuum slope not removed: the fitted line is not "
                 "positive or too close to zero (mean %g, min %g, max %g). "
                 "This mean continuum is probably badly constrained.",
@@ -472,7 +472,7 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
         common_end = int(np.min(ends[valid_indices]))
 
         if common_end - common_start < 2:
-            logging.getLogger(__name__).warning(
+            self.logger.warning(
                 "Mean continuum slope not removed in 2D: common overlap region has "
                 "fewer than 2 bins (start %d, end %d).", common_start, common_end)
             return mean_cont.copy(), empty_params
@@ -485,7 +485,7 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
             fit_common_end = common_end
 
         if fit_common_end - fit_common_start < 2:
-            logging.getLogger(__name__).warning(
+            self.logger.warning(
                 "Mean continuum slope not removed in 2D: common overlap region after "
                 "buffer trimming has fewer than 2 bins (start %d, end %d).",
                 fit_common_start, fit_common_end)
@@ -590,7 +590,7 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
             norm_line = mean_y_meas[i] + slope_mapped * (grid_active - mean_x_common)
 
             if mean_y_meas[i] <= 0 or np.min(norm_line) <= MIN_NORM_LINE_FRACTION * mean_y_meas[i]:
-                logging.getLogger(__name__).warning(
+                self.logger.warning(
                     "Mean continuum slope not removed for z node %d (z=%g): "
                     "the fitted line is not positive or too close to zero "
                     "(mean %g, min %g, max %g). This mean continuum is probably "
@@ -773,7 +773,6 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
         forests: List of Forest
         A list of Forest from which to compute the deltas.
         """
-        self.logger.debug("Entering compute_mean_cont_2d")
         # for simplicity we introduce a new index
         # combined_bin = z_bin + N_z_bin_edges * rf_wavelength_bin
         # where z_bin is the index of the redshift bin and rf_wavelength_bin
