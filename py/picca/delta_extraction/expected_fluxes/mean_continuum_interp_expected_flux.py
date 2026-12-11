@@ -401,6 +401,173 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
             return mean_x, dx, denom, fit_idx
         return np.mean(grid_slice), None, 0.0, None
 
+    def _get_coverage_and_anchors(self, mean_cont):
+        """Find covered regions, common overlap, and anchor indices for 2D mean continuum.
+
+        Arguments
+        ---------
+        mean_cont: np.ndarray
+        2D mean continuum array of shape (num_z, num_lambda)
+
+        Returns
+        -------
+        tuple or None
+        (valid_indices, anchor_indices, starts, ends, fit_common, fit_full)
+        or None if no coverage or overlap is too narrow.
+        """
+        num_z = mean_cont.shape[0]
+        starts = np.zeros(num_z, dtype=int)
+        ends = np.zeros(num_z, dtype=int)
+        has_coverage = np.zeros(num_z, dtype=bool)
+
+        for i in range(num_z):
+            nonzero = np.flatnonzero(mean_cont[i])
+            if nonzero.size > 0:
+                starts[i] = int(nonzero[0])
+                ends[i] = int(nonzero[-1]) + 1
+                if ends[i] - starts[i] >= 2:
+                    has_coverage[i] = True
+
+        valid_indices = np.flatnonzero(has_coverage)
+        if valid_indices.size == 0:
+            return None
+
+        # Common overlap region across all covered nodes
+        common_start = int(np.max(starts[valid_indices]))
+        common_end = int(np.min(ends[valid_indices]))
+
+        if common_end - common_start < 2:
+            self.logger.warning(
+                "Mean continuum slope not removed in 2D: common overlap region has "
+                "fewer than 2 bins (start %d, end %d).", common_start, common_end)
+            return None
+
+        fit_common_start = common_start + self.slope_buffer_bins
+        fit_common_end = common_end - self.slope_buffer_bins
+
+        if fit_common_end - fit_common_start < 2:
+            fit_common_start = common_start
+            fit_common_end = common_end
+
+        if fit_common_end - fit_common_start < 2:
+            self.logger.warning(
+                "Mean continuum slope not removed in 2D: common overlap region after "
+                "buffer trimming has fewer than 2 bins (start %d, end %d).",
+                fit_common_start, fit_common_end)
+            return None
+
+        # Full coverage range across all covered nodes
+        full_start = int(np.min(starts[valid_indices]))
+        full_end = int(np.max(ends[valid_indices]))
+
+        anchor_indices = [
+            i for i in valid_indices
+            if starts[i] == full_start and ends[i] == full_end
+        ]
+        if len(anchor_indices) == 0:
+            max_len = max(ends[i] - starts[i] for i in valid_indices)
+            anchor_indices = [
+                i for i in valid_indices
+                if ends[i] - starts[i] == max_len
+            ]
+
+        fit_full_start = full_start + self.slope_buffer_bins
+        fit_full_end = full_end - self.slope_buffer_bins
+
+        if fit_full_end - fit_full_start < 2:
+            fit_full_start = full_start
+            fit_full_end = full_end
+
+        return (valid_indices, anchor_indices, starts, ends, has_coverage,
+                (fit_common_start, fit_common_end),
+                (fit_full_start, fit_full_end))
+
+    def _fit_slopes_and_shifts(self, mean_cont, valid_indices, anchor_indices,
+                               starts, ends, fit_common, fit_full):
+        """Fit slopes on common and full ranges and compute anchor shifts.
+
+        Arguments
+        ---------
+        mean_cont: np.ndarray
+        2D mean continuum array
+        valid_indices: np.ndarray
+        Indices of nodes with coverage
+        anchor_indices: list of int
+        Indices of anchor nodes
+        starts: np.ndarray
+        Start indices of each node's active region
+        ends: np.ndarray
+        End indices of each node's active region
+        fit_common: tuple of int
+        (fit_common_start, fit_common_end)
+        fit_full: tuple of int
+        (fit_full_start, fit_full_end)
+
+        Returns
+        -------
+        tuple
+        (mean_x_common, mean_x_full, slope_meas, mean_y_meas,
+         slope_full_anchors, mean_y_full_anchors, delta_slope, delta_mean_y)
+        """
+        num_z = mean_cont.shape[0]
+        fit_c_start, fit_c_end = fit_common
+        fit_f_start, fit_f_end = fit_full
+
+        mean_x_common, dx_common, denom_common, fit_idx_common = self._get_grid_fit_slice(
+            fit_c_start, fit_c_end,
+            mean_cont[valid_indices, fit_c_start:fit_c_end])
+        mean_x_full, dx_full, denom_full, fit_idx_full = self._get_grid_fit_slice(
+            fit_f_start, fit_f_end,
+            mean_cont[anchor_indices, fit_f_start:fit_f_end])
+
+        slope_meas = np.full(num_z, np.nan)
+        mean_y_meas = np.full(num_z, np.nan)
+        slope_full_anchors = {}
+        mean_y_full_anchors = {}
+
+        if dx_common is not None and denom_common > 0:
+            for i in valid_indices:
+                cf = mean_cont[i, fit_idx_common]
+                my = np.mean(cf)
+                if my != 0:
+                    mean_y_meas[i] = my
+                    slope_meas[i] = np.dot(dx_common, cf) / denom_common
+
+        if dx_full is not None and denom_full > 0:
+            for k in anchor_indices:
+                cf = mean_cont[k, fit_idx_full]
+                my = np.mean(cf)
+                if my != 0:
+                    mean_y_full_anchors[k] = my
+                    slope_full_anchors[k] = np.dot(dx_full, cf) / denom_full
+
+        # Only propagate corrections from anchors safe for normalization.
+        usable_anchors = []
+        for k in anchor_indices:
+            if k not in slope_full_anchors or not np.isfinite(slope_meas[k]):
+                continue
+            anchor_grid = Forest.log_lambda_rest_frame_grid[starts[k]:ends[k]]
+            anchor_line = mean_y_meas[k] + slope_full_anchors[k] * (
+                anchor_grid - mean_x_common)
+            if (mean_y_meas[k] > 0 and np.all(np.isfinite(anchor_line)) and
+                    np.min(anchor_line) > MIN_NORM_LINE_FRACTION * mean_y_meas[k]):
+                usable_anchors.append(k)
+
+        slope_diffs = [
+            slope_full_anchors[k] - slope_meas[k]
+            for k in usable_anchors
+        ]
+        mean_y_diffs = [
+            mean_y_full_anchors[k] - mean_y_meas[k]
+            for k in usable_anchors
+        ]
+
+        delta_slope = np.mean(slope_diffs) if slope_diffs else 0.0
+        delta_mean_y = np.mean(mean_y_diffs) if mean_y_diffs else 0.0
+
+        return (mean_x_common, mean_x_full, slope_meas, mean_y_meas,
+                slope_full_anchors, mean_y_full_anchors, delta_slope, delta_mean_y)
+
     def _remove_mean_cont_slope_2d(self):
         """Remove the slope of a 2D mean continuum (self.mean_cont) for each
         redshift bin using anchor nodes with full coverage to map common-range
@@ -451,120 +618,18 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
         if num_z == 0 or num_lambda < 2:
             return mean_cont.copy(), empty_params
 
-        starts = np.zeros(num_z, dtype=int)
-        ends = np.zeros(num_z, dtype=int)
-        has_coverage = np.zeros(num_z, dtype=bool)
-
-        for i in range(num_z):
-            nonzero = np.flatnonzero(mean_cont[i])
-            if nonzero.size > 0:
-                starts[i] = int(nonzero[0])
-                ends[i] = int(nonzero[-1]) + 1
-                if ends[i] - starts[i] >= 2:
-                    has_coverage[i] = True
-
-        valid_indices = np.flatnonzero(has_coverage)
-        if valid_indices.size == 0:
+        cov_info = self._get_coverage_and_anchors(mean_cont)
+        if cov_info is None:
             return mean_cont.copy(), empty_params
 
-        # Common overlap region across all covered nodes
-        common_start = int(np.max(starts[valid_indices]))
-        common_end = int(np.min(ends[valid_indices]))
+        (valid_indices, anchor_indices, starts, ends, has_coverage,
+         fit_common, fit_full) = cov_info
 
-        if common_end - common_start < 2:
-            self.logger.warning(
-                "Mean continuum slope not removed in 2D: common overlap region has "
-                "fewer than 2 bins (start %d, end %d).", common_start, common_end)
-            return mean_cont.copy(), empty_params
-
-        fit_common_start = common_start + self.slope_buffer_bins
-        fit_common_end = common_end - self.slope_buffer_bins
-
-        if fit_common_end - fit_common_start < 2:
-            fit_common_start = common_start
-            fit_common_end = common_end
-
-        if fit_common_end - fit_common_start < 2:
-            self.logger.warning(
-                "Mean continuum slope not removed in 2D: common overlap region after "
-                "buffer trimming has fewer than 2 bins (start %d, end %d).",
-                fit_common_start, fit_common_end)
-            return mean_cont.copy(), empty_params
-
-        # Full coverage range across all covered nodes
-        full_start = int(np.min(starts[valid_indices]))
-        full_end = int(np.max(ends[valid_indices]))
-
-        anchor_indices = [
-            i for i in valid_indices
-            if starts[i] == full_start and ends[i] == full_end
-        ]
-        if len(anchor_indices) == 0:
-            max_len = max(ends[i] - starts[i] for i in valid_indices)
-            anchor_indices = [
-                i for i in valid_indices
-                if ends[i] - starts[i] == max_len
-            ]
-
-        fit_full_start = full_start + self.slope_buffer_bins
-        fit_full_end = full_end - self.slope_buffer_bins
-
-        if fit_full_end - fit_full_start < 2:
-            fit_full_start = full_start
-            fit_full_end = full_end
-
-        mean_x_common, dx_common, denom_common, fit_idx_common = self._get_grid_fit_slice(
-            fit_common_start, fit_common_end,
-            mean_cont[valid_indices, fit_common_start:fit_common_end])
-        mean_x_full, dx_full, denom_full, fit_idx_full = self._get_grid_fit_slice(
-            fit_full_start, fit_full_end,
-            mean_cont[anchor_indices, fit_full_start:fit_full_end])
-
-        # Fit all nodes on common range, and anchor nodes on full range
-        slope_meas = np.full(num_z, np.nan)
-        mean_y_meas = np.full(num_z, np.nan)
-        slope_full_anchors = {}
-        mean_y_full_anchors = {}
-
-        if dx_common is not None and denom_common > 0:
-            for i in valid_indices:
-                cf = mean_cont[i, fit_idx_common]
-                my = np.mean(cf)
-                if my != 0:
-                    mean_y_meas[i] = my
-                    slope_meas[i] = np.dot(dx_common, cf) / denom_common
-
-        if dx_full is not None and denom_full > 0:
-            for k in anchor_indices:
-                cf = mean_cont[k, fit_idx_full]
-                my = np.mean(cf)
-                if my != 0:
-                    mean_y_full_anchors[k] = my
-                    slope_full_anchors[k] = np.dot(dx_full, cf) / denom_full
-
-        # Only propagate corrections from anchors safe for normalization.
-        usable_anchors = []
-        for k in anchor_indices:
-            if k not in slope_full_anchors or not np.isfinite(slope_meas[k]):
-                continue
-            anchor_grid = Forest.log_lambda_rest_frame_grid[starts[k]:ends[k]]
-            anchor_line = mean_y_meas[k] + slope_full_anchors[k] * (
-                anchor_grid - mean_x_common)
-            if (mean_y_meas[k] > 0 and np.all(np.isfinite(anchor_line)) and
-                    np.min(anchor_line) > MIN_NORM_LINE_FRACTION * mean_y_meas[k]):
-                usable_anchors.append(k)
-
-        slope_diffs = [
-            slope_full_anchors[k] - slope_meas[k]
-            for k in usable_anchors
-        ]
-        mean_y_diffs = [
-            mean_y_full_anchors[k] - mean_y_meas[k]
-            for k in usable_anchors
-        ]
-
-        delta_slope = np.mean(slope_diffs) if slope_diffs else 0.0
-        delta_mean_y = np.mean(mean_y_diffs) if mean_y_diffs else 0.0
+        (mean_x_common, mean_x_full, slope_meas, mean_y_meas,
+         slope_full_anchors, mean_y_full_anchors,
+         delta_slope, delta_mean_y) = self._fit_slopes_and_shifts(
+             mean_cont, valid_indices, anchor_indices, starts, ends,
+             fit_common, fit_full)
 
         result = mean_cont.copy()
         slope_params = []
