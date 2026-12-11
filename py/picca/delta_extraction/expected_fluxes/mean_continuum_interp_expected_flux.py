@@ -542,16 +542,25 @@ class MeanContinuumInterpExpectedFlux(Dr16FixedFudgeExpectedFlux):
                     mean_y_full_anchors[k] = my
                     slope_full_anchors[k] = np.dot(dx_full, cf) / denom_full
 
-        # Average shifts across anchor nodes (full - common)
+        # Only propagate corrections from anchors safe for normalization.
+        usable_anchors = []
+        for k in anchor_indices:
+            if k not in slope_full_anchors or not np.isfinite(slope_meas[k]):
+                continue
+            anchor_grid = Forest.log_lambda_rest_frame_grid[starts[k]:ends[k]]
+            anchor_line = mean_y_meas[k] + slope_full_anchors[k] * (
+                anchor_grid - mean_x_common)
+            if (mean_y_meas[k] > 0 and np.all(np.isfinite(anchor_line)) and
+                    np.min(anchor_line) > MIN_NORM_LINE_FRACTION * mean_y_meas[k]):
+                usable_anchors.append(k)
+
         slope_diffs = [
             slope_full_anchors[k] - slope_meas[k]
-            for k in anchor_indices
-            if k in slope_full_anchors and not np.isnan(slope_meas[k])
+            for k in usable_anchors
         ]
         mean_y_diffs = [
             mean_y_full_anchors[k] - mean_y_meas[k]
-            for k in anchor_indices
-            if k in mean_y_full_anchors and not np.isnan(mean_y_meas[k])
+            for k in usable_anchors
         ]
 
         delta_slope = np.mean(slope_diffs) if slope_diffs else 0.0
