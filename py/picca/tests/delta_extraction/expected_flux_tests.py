@@ -1970,6 +1970,29 @@ class ExpectedFluxTest(AbstractTest):
         p2 = np.polyfit(grid[5:-25], result_2d[2, 5:-25], 1)
         self.assertAlmostEqual(p2[0], 0.0, places=4)
 
+        # A curved anchor produces a nonzero common-to-full slope shift.
+        curved_cont = mean_cont_2d.copy()
+        x = (grid - np.mean(grid)) / np.ptp(grid)
+        curved_cont[1] = 2.0 + 0.2 * x**2
+        common_grid = grid[15:-25]
+        anchor_common_slope = np.polyfit(common_grid, curved_cont[1, 15:-25], 1)[0]
+        anchor_full_slope = np.polyfit(grid[5:-5], curved_cont[1, 5:-5], 1)[0]
+        slope_shift = anchor_full_slope - anchor_common_slope
+        self.assertGreater(abs(slope_shift), 1e-8)
+
+        expected_flux.mean_cont = curved_cont
+        curved_result, curved_params = expected_flux._remove_mean_cont_slope()
+        for i in range(3):
+            common_slope = np.polyfit(common_grid, curved_cont[i, 15:-25], 1)[0]
+            mapped_slope = anchor_full_slope if i == 1 else common_slope + slope_shift
+            self.assertAlmostEqual(curved_params[i]["slope"], mapped_slope, places=10)
+            common_mean = np.mean(curved_cont[i, 15:-25])
+            norm_line = common_mean + mapped_slope * (grid - np.mean(common_grid))
+            covered = curved_cont[i] != 0
+            np.testing.assert_allclose(
+                curved_result[i, covered], curved_cont[i, covered] / norm_line[covered])
+            self.assertTrue(np.all(curved_result[i, ~covered] == 0.0))
+
         # 2D test with one zero node (no coverage)
         mean_cont_with_zero = mean_cont_2d.copy()
         mean_cont_with_zero[1] = 0.0
