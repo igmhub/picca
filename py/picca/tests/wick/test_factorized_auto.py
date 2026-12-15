@@ -1,0 +1,246 @@
+"""Tests of the factorized leading auto Wick terms (picca.wick.factorized_auto)."""
+
+import numpy as np
+import pytest
+from numpy.testing import assert_allclose
+
+from picca.wick import Binning, Forest, SkyNeighbours, Xi1DCovariance
+from picca.wick.factorized_auto import (
+    DEFAULT_MASK_FRACTION_EDGES,
+    ForestClasses,
+    PixelGrid,
+    ThetaGrid,
+    WeightModel,
+    factorized_auto_covariance,
+)
+from picca.wick.leading_terms.auto_pair_kernels import auto_covariance_leading
+
+LYA = 1215.67
+STEP = 2.4
+ORIGIN = 3600.8
+DELTA = 1e-3  # angular spacing of the synthetic forests, radians
+
+
+def distances(z):
+    """Toy radial and transverse comoving distances (h^-1 Mpc)."""
+    return 3000.0 * z, 3000.0 * z
+
+
+def shape(lam):
+    """Weight shape of the synthetic forests."""
+    return 1.0 + 0.5 * np.sin(lam / 40.0)
+
+
+def xi1d_table(forests=()):
+    """Synthetic Xi1D table covering 3500-4000 A."""
+    n_bin = 600
+    log_lambda_min, dll = np.log10(3500.0), 1e-4
+    lag = np.arange(n_bin)
+    variance = 0.3 + 0.1 * np.cos(lag / 50.0)
+    correlation = np.exp(-lag / 8.0) * np.cos(lag / 15.0)
+    pairs = np.ones(n_bin)
+    orders = [1] * len(forests)
+    return Xi1DCovariance(forests, log_lambda_min, dll, variance, correlation, pairs, pairs,
+                          input_projected=True, reproject=bool(forests),
+                          projection_orders=orders if forests else None, cache_size=64)
+
+
+def make_forest(index, first, last, gap=0, missing=()):
+    """Forest on the common grid between grid pixels first and last (inclusive).
+
+    gap removes a central run of pixels as the representative forests do; missing removes
+    the given grid pixels (common mask). Forests lie on the equator, DELTA apart.
+    """
+    grid = np.arange(first, last + 1)
+    grid = grid[~np.isin(grid, missing)]
+    if gap:
+        start = (len(grid) - gap) // 2
+        grid = np.delete(grid, np.arange(start, start + gap))
+    lam = ORIGIN + STEP * grid
+    z = lam / LYA - 1
+    r, d = distances(z)
+    amplitude = 0.5 if index % 2 == 0 else 1.5  # pairs average to 1 at every wavelength
+    return Forest(index, index * DELTA, 0.0, r, d, amplitude * shape(lam), np.log10(lam))
+
+
+def catalogue(missing=()):
+    """Eight forests: four geometries (two ranges, one with a gap), two amplitudes each."""
+    geometries = [(0, 50, 0), (20, 70, 0), (0, 50, 8), (20, 70, 0)]
+    forests = []
+    for index in range(8):
+        first, last, gap = geometries[index // 2]
+        forests.append(make_forest(index, first, last, gap, missing))
+    return forests
+
+
+def centred_grid(n):
+    """θ grid whose bin centres are the forest separations k DELTA."""
+    return ThetaGrid(np.concatenate([[0.0], (np.arange(n) + 0.5) * DELTA]))
+
+
+def test_hybrid_theta_grid():
+    """Fine steps up to the switch, coarse steps beyond, complete coverage."""
+    grid = ThetaGrid.hybrid(np.radians(1.0), np.radians(0.1), np.radians(0.0025),
+                            np.radians(0.01))
+    steps = np.degrees(np.diff(grid.edges))
+    assert_allclose(steps[:40], 0.0025)
+    assert_allclose(steps[40:], 0.01)
+    assert np.degrees(grid.edges[-1]) >= 1.0 - 1e-12
+    theta = np.radians([0.0, 0.001, 0.1, 0.5, 2.0])
+    index = grid.index(theta)
+    assert index[0] == 0 and index[-1] == -1
+    inside = index >= 0
+    assert np.all(grid.edges[index[inside]] <= theta[inside])
+    assert np.all(theta[inside] < grid.edges[index[inside] + 1])
+
+
+def test_weight_model_recovers_amplitudes():
+    """Exactly factorized weights give mw = shape and the amplitudes."""
+    forests = catalogue()
+    grid = PixelGrid.from_forests(forests)
+    assert not grid.logarithmic
+    assert_allclose(grid.step, STEP, rtol=1e-9)
+    model = WeightModel(forests, grid)
+    assert_allclose(model.amplitudes, [0.5, 1.5] * 4, rtol=1e-9)
+    assert model.residual_rms(forests) < 1e-9
+
+
+def test_mask_models():
+    """Common mask and gap classes of the four mask models."""
+    missing = (30, 31)  # missing in every forest that covers them: common mask
+    forests = catalogue(missing)
+    grid = PixelGrid.from_forests(forests)
+    orders = [1] * len(forests)
+    full = ForestClasses(forests, orders, grid, lambda_class_step=10.0)
+    assert full.common_mask[30] and full.common_mask[31] and full.common_mask.sum() == 2
+    lengths = {len(f.weight) for f in forests}
+    assert {len(full.pixels(c)) for c in range(full.size)} == lengths
+    v5 = ForestClasses(forests, orders, grid, lambda_class_step=10.0,
+                       mask_fraction_edges=None, common_mask_threshold=None)
+    assert v5.common_mask.sum() == 0
+    assert {len(v5.pixels(c)) for c in range(v5.size)} == {51}
+    v8 = ForestClasses(forests, orders, grid, lambda_class_step=10.0, mask_fraction_edges=None)
+    assert {len(v8.pixels(c)) for c in range(v8.size)} == {49}
+    v9 = ForestClasses(forests, orders, grid, lambda_class_step=10.0,
+                       mask_fraction_edges=(0.0, 1.0))
+    # one gap class: the mean masked fraction, 8 of 49 pixels in 2 of 8 forests
+    assert v9.size == 2
+    assert_allclose([v9.classes[c].masked_fraction for c in range(2)],
+                    [8 / 49 / 2, 0.0], atol=1e-12)
+
+
+GAPS = {"kept_fraction": False, "mask_fraction_edges": DEFAULT_MASK_FRACTION_EDGES}
+
+
+@pytest.mark.parametrize("missing", [(), (30, 31)])
+def test_exact_for_representative_catalogue(missing):
+    """Forests that are their own representatives reproduce the exact leading terms. The
+    catalogue has a gapped forest, its own representative only with gap classes."""
+    forests = catalogue(missing)
+    binning = Binning(np.arange(0, 61, 6.0), np.arange(0, 41, 8.0))
+    exact_provider = xi1d_table(forests)
+    reference = auto_covariance_leading(forests, exact_provider, binning,
+                                        return_numerators=False)
+    result = factorized_auto_covariance(
+        forests, [1] * len(forests), xi1d_table(), binning, distances, LYA,
+        neighbours=SkyNeighbours(forests, 40.0), reproject=True,
+        theta_grid=centred_grid(len(forests)), pair_rule="index", lambda_class_step=10.0,
+        **GAPS)
+    assert result["diagnostics"]["n_classes"] == 3
+    assert_allclose(result["weights"], reference["weights"], rtol=1e-10)
+    valid = reference["valid_bins"]
+    assert valid.sum() > 10
+    for term in ("T1", "T2", "T3"):
+        assert_allclose(result["terms"][term][np.ix_(valid, valid)],
+                        reference["terms"][term][np.ix_(valid, valid)],
+                        rtol=1e-8, atol=1e-12 * np.abs(reference["terms"][term][np.ix_(valid, valid)]).max())
+
+
+def test_theta_rounding_changes_result():
+    """Off-centre separations are moved to the bin centre (sanity of the θ binning)."""
+    forests = catalogue()
+    binning = Binning(np.arange(0, 61, 6.0), np.arange(0, 41, 8.0))
+    shifted = ThetaGrid(np.concatenate([[0.0], (np.arange(len(forests)) + 0.9) * DELTA]))
+    common = dict(neighbours=SkyNeighbours(forests, 40.0), reproject=True, pair_rule="index",
+                  lambda_class_step=10.0)
+    a = factorized_auto_covariance(forests, [1] * 8, xi1d_table(), binning, distances, LYA,
+                                   theta_grid=centred_grid(8), **common)
+    b = factorized_auto_covariance(forests, [1] * 8, xi1d_table(), binning, distances, LYA,
+                                   theta_grid=shifted, **common)
+    assert not np.allclose(a["weights"], b["weights"])
+
+
+def test_redshift_classes():
+    """With z_qso, forests are classed by z_qso bins; without, by wavelength range."""
+    from dataclasses import replace
+
+    forests = catalogue()
+    grid = PixelGrid.from_forests(forests)
+    by_lambda = ForestClasses(forests, [1] * 8, grid, lambda_class_step=10.0,
+                              mask_fraction_edges=None)
+    assert not by_lambda.by_redshift and by_lambda.size == 2
+    # geometries 0 and 2 share a z_qso bin; 1 and 3 a second one
+    z = [2.01, 2.01, 2.11, 2.11, 2.02, 2.02, 2.12, 2.12]
+    with_z = [replace(f, z_qso=zq) for f, zq in zip(forests, z)]
+    by_z = ForestClasses(with_z, [1] * 8, grid, z_class_step=0.05)
+    assert by_z.by_redshift
+    assert by_z.size == 3  # z bins (2.00-2.05, 2.10-2.15) x gap classes of the first bin
+    assert by_z.labels[0] == by_z.labels[1] and by_z.labels[2] == by_z.labels[6]
+
+
+def run(forests, **options):
+    """Factorized covariance of the synthetic catalogues (θ at the pair separations)."""
+    binning = Binning(np.arange(0, 61, 6.0), np.arange(0, 41, 8.0))
+    return factorized_auto_covariance(
+        forests, [1] * len(forests), xi1d_table(), binning, distances, LYA,
+        neighbours=SkyNeighbours(forests, 40.0), reproject=True,
+        theta_grid=centred_grid(len(forests)), pair_rule="index", lambda_class_step=10.0,
+        **options)
+
+
+def test_kept_fraction_without_masks_is_unchanged():
+    """Forests equal to their complete representatives have r_f = 1: same result."""
+    forests = [make_forest(i, *((0, 50) if i < 4 else (20, 70))) for i in range(8)]
+    reference = run(forests, kept_fraction=False)
+    kept = run(forests)
+    assert kept["diagnostics"]["mean_kept_fraction"] == pytest.approx(1.0)
+    assert_allclose(kept["weights"], reference["weights"], rtol=1e-12)
+    assert_allclose(kept["covariance"], reference["covariance"], rtol=1e-10, equal_nan=True)
+
+
+def test_kept_fraction_corrects_the_mask_level():
+    """With masked forests, the kept fractions restore the weight level of the exact terms."""
+    forests = catalogue()
+    binning = Binning(np.arange(0, 61, 6.0), np.arange(0, 41, 8.0))
+    exact = auto_covariance_leading(forests, xi1d_table(forests), binning)
+    complete = run(forests, kept_fraction=False)
+    kept = run(forests)
+    total = exact["weights"].sum()
+    assert abs(kept["weights"].sum() / total - 1) < 0.25 * abs(complete["weights"].sum() / total - 1)
+    assert 0.9 < kept["diagnostics"]["mean_kept_fraction"] < 1.0
+
+
+def test_gap_classes_require_kept_fraction_off():
+    """Gap classes and kept fractions (the default) are exclusive."""
+    with pytest.raises(ValueError):
+        run(catalogue(), mask_fraction_edges=(0.0, 1.0))
+
+
+def test_pair_histogram_moments():
+    """n1 and n2 are the sums of the per-forest factor products over the pairs."""
+    from picca.wick.factorized_auto import pair_histogram
+
+    forests = catalogue()
+    labels = np.zeros(len(forests), dtype=int)
+    u1 = np.linspace(0.5, 2.0, len(forests))
+    u2 = np.linspace(1.0, 3.0, len(forests))
+    _, n1, n2, n_pairs = pair_histogram(forests, labels, u1, centred_grid(8),
+                                        SkyNeighbours(forests, 40.0), 1, pair_rule="index",
+                                        second=u2)
+    first, second = np.triu_indices(len(forests), 1)
+    # pairs beyond the transverse range are not candidates of the sky index
+    assert n_pairs <= len(first)
+    pairs = [(f, g) for f, g in zip(first, second)
+             if g in SkyNeighbours(forests, 40.0).candidates(forests[f])]
+    assert_allclose(n1.sum(), sum(u1[f] * u1[g] for f, g in pairs))
+    assert_allclose(n2.sum(), sum(u2[f] * u2[g] for f, g in pairs))

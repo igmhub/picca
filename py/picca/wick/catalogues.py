@@ -51,8 +51,8 @@ def forests_from_deltas(deltas, rebin_factor=None):
     -------
     forests : list of Forest
         One forest per delta, in input order: TARGETID (``thingid``), RA and DEC in
-        radians, comoving radial and transverse distances in h^-1 Mpc, estimator weights
-        and log10 wavelengths of the pixels.
+        radians, comoving radial and transverse distances in h^-1 Mpc, estimator weights,
+        log10 wavelengths of the pixels and the background-quasar redshift.
 
     Raises
     ------
@@ -75,6 +75,7 @@ def forests_from_deltas(deltas, rebin_factor=None):
                 delta.weights,
                 delta.log_lambda,
                 rebin_factor=rebin_factor,
+                z_qso=float(delta.z_qso) if getattr(delta, "z_qso", None) is not None else None,
             )
         )
     return forests

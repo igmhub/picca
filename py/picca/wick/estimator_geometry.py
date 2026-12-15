@@ -101,6 +101,9 @@ class Forest:
         log10 observed wavelength in Angstroms.
     rebin_factor : int or None, default=None
         Reader pixelization; None denotes unspecified synthetic geometry.
+    z_qso : float or None, default=None
+        Redshift of the background quasar (used by the factorized covariance classes;
+        not by the estimator geometry).
     """
 
     targetid: int
@@ -111,6 +114,7 @@ class Forest:
     weight: np.ndarray
     log_lambda: np.ndarray
     rebin_factor: int | None = None
+    z_qso: float | None = None
 
     def __post_init__(self):
         """Validate pixel arrays; raise ValueError for invalid input."""

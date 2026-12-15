@@ -94,6 +94,8 @@ negative eigenvalues out of 5000), while the auto covariance was positive defini
 | `leading_terms/` | sparse pair kernels, `ForestCovarianceCache` (S_f built once, in memory or on disk), serial/MPI auto and cross drivers |
 | `mpi_utils` | fail-fast collectives, cost-balanced work split, reductions |
 | `run_leading_terms` | command-line entry point `picca_wick_leading.py` |
+| `factorized_auto` | factorized leading auto terms: weight model, forest classes, θ grid, pair histogram |
+| `run_factorized` | command-line entry point `picca_wick_factorized.py` |
 
 `mpi4py` is optional and is not a picca dependency. Without it, or with a single process, the
 drivers run serially.
@@ -161,6 +163,98 @@ For the cross-correlation at 5000 bins, allow about 3–5 GB per rank and use fe
 cores. `--memory-limit-mb` bounds the anonymous memory of each rank (the memory-mapped S_f cache
 is excluded) and stops the run cleanly if it is exceeded.
 
+## Factorized auto-correlation covariance
+
+`picca_wick_factorized.py` (module `factorized_auto`) computes the same leading auto terms
+without a loop over forest pairs. It approximates each forest so that the contribution of a
+forest pair depends only on the angle θ between the two forests and on the classes of the
+two forests. The covariance then needs one leading-term kernel per populated
+(θ bin, class, class) cell instead of one per forest pair. Development tool, like the rest
+of this package.
+
+### Approximations
+
+1. **Weights.** w_i ≈ a_f mw(λ_i): a weight shape mw(λ), common to all forests (the mean
+   weight of all forest pixels at each wavelength), times a per-forest amplitude a_f (least
+   squares).
+2. **Forest classes.** Each forest is replaced by the representative forest of its class:
+   z_qso bin (`--z-class-step`, default 0.05), mask class and continuum-projection order.
+   The representative first and last pixels are the means of the class members, on the
+   common pixel grid. Forests without `z_qso` are classed by first and last wavelength
+   (`--lambda-class-step`, default 60 Å). The S blocks are the Xi1D blocks of the
+   representative forests, reprojected with `--reproject`.
+3. **Angles.** Each pair is moved to the centre of its θ bin. The grid is hybrid: steps of
+   0.0025° up to 0.1° (`--theta-fine-step`, `--theta-fine-max`), 0.01° beyond
+   (`--theta-step`). The fine steps matter only for the smallest transverse bin.
+
+The leading terms scale as a_f² a_g² (numerator) and a_f a_g (weights). The pair loop
+becomes a histogram of n1 = Σ a_f a_g and n2 = Σ a_f² a_g² in the cells:
+
+    C_AB = Σ_cells n2 K_AB / (W_A W_B),    W_A = Σ_cells n1 w_A,
+
+where K and w are the kernel and the weights of the two representative forests at the
+bin centre.
+
+### Masks
+
+Masked pixels (DLAs, BALs, bad pixels) change the number of pixel pairs, so they change
+the covariance level. In every model, grid pixels missing in more than half of the forests
+that cover them (`--common-mask-threshold`) form a common observed-frame mask, removed
+from all representative forests. `--mask-model` selects how the other masks are handled:
+
+| Model | Options | Representative forests | Classes |
+|---|---|---|---|
+| kept fraction (default) | `--mask-model kept-fraction` | complete; each pair weighted by r_f r_g, r_f = n_f / n_rep | z_qso |
+| gap classes | `--mask-model gaps` | one central gap of the class-mean masked fraction (`--mask-fraction-edges`) | z_qso × masked fraction |
+| single gap | `--mask-model gaps --mask-fraction-edges 0 1` | one central gap of the mean masked fraction | z_qso |
+| common mask only | `--mask-model common-only` | complete | z_qso |
+
+To first order the leading terms and the weights scale as the number of pixel pairs
+n_f n_g, so the kept fraction enters as one more per-forest factor:
+n1 = Σ a_f a_g r_f r_g and n2 = Σ a_f² a_g² r_f r_g. This matches the weights and the
+numerator at once. A single gap cannot match both when the masks are correlated with the
+weight amplitudes, which is the case in the DESI data: forests more than 12% masked have
+amplitudes 30% higher than forests less than 2% masked.
+
+### Validation
+
+DESI DR3 matterhorn-v2, HEALPix pixel 800 (884 forests in the pixel, 15,588 with
+partners, 9.4 × 10⁵ forest pairs), rebin 3, 50 × 50 bins of 4 h⁻¹ Mpc, `--reproject`. The
+reference is the exact leading-term covariance of the same pixel (`picca_wick_leading.py`).
+The level is the median ratio of the diagonals; the other columns are relative to it.
+
+| Mask model | Classes | Cells | Level | Weights WE | Diagonal, 5–95% | Gen. eigenvalues, 1–99% |
+|---|---|---|---|---|---|---|
+| kept fraction | 48 | 155,192 | 0.959 | 1.004 | 0.979–1.014 | 0.92–1.10 |
+| gap classes | 315 | 463,914 | 0.962 | 0.992 | 0.978–1.012 | 0.91–1.06 |
+| single gap | 48 | 155,192 | 0.928 | 1.037 | 0.975–1.014 | 0.91–1.07 |
+
+In all models the rms difference of the correlation coefficients is ≤ 0.001.
+
+The remaining level offset, about −4%, comes from the weight model a_f mw(λ). Tests on
+20,000 sampled pairs of the same pixel show that the classes and the θ grid contribute
+< 1.5% to the level, and replacing the per-forest weights by mw(λ) alone (no a_f) halves
+the covariance.
+
+### Cost
+
+One kernel per populated cell, at about the cost of one forest pair. For a single pixel
+the cells hold a few pairs each (pixel 800: 6 pairs per cell with z_qso classes). On one
+128-rank node, pixel 800 took about 2 min of kernels with the kept fraction and 4 min with
+gap classes, against 16 rank-hours for the exact terms. For the full survey (about 10⁹
+pairs) the number of cells saturates at (θ bins) × (class pairs): about 4 × 10⁵ cells with
+z_qso classes (kept fraction or single gap) and about 10⁷ with gap classes.
+
+```bash
+srun -n 128 -c 2 picca_wick_factorized.py --in-dir deltas/ --xi1d xi1d.fits.gz --reproject \
+    --rebin-factor 3 --rp-max 200 --rt-max 200 --np 50 --nt 50 --out wick_cf_factorized.fits
+```
+
+The output has the format of `picca_wick_leading.py` (HDUs `COV` and `TERMS`). The header
+records the factorization options (`MASKMOD`: mask model) and diagnostics (classes, cells, pairs, weight-model
+residual, mean masked fraction). `WE` is the factorized estimate of the estimator weights.
+Only the auto-correlation is implemented, without per-pixel output.
+
 ## Tests
 
 `py/picca/tests/wick/`:
@@ -168,4 +262,10 @@ is excluded) and stops the run cleanly if it is exceeded.
   realizations;
 - sparse kernels and drivers against the exact covariance;
 - per-pixel weights against `picca_cf` / `picca_xcf`;
-- the command-line tool end to end, including the `picca_export --cov` round trip.
+- the command-line tool end to end, including the `picca_export --cov` round trip;
+- the factorized terms against the exact terms for catalogues of representative forests
+  (with and without masks), the θ grid, the weight model, the mask models and the pair
+  histogram.
+
+`test_mpi_utils.py` and `test_run_leading_terms.py` initialize MPI: on NERSC, run them on
+a compute node (for example `srun -n 1 python -m pytest ...`), not on a login node.
