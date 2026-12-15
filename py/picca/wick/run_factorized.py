@@ -83,7 +83,7 @@ def parse_arguments(cmdargs=None):
     group.add_argument("--theta-step", type=float, default=0.01, help="Coarse θ step [deg]")
     group.add_argument("--lambda-class-step", type=float, default=60.0,
                        help="Bin width of the first and last forest wavelength [A]")
-    group.add_argument("--z-class-step", type=float, default=0.05,
+    group.add_argument("--z-class-step", type=float, default=0.1,
                        help="Bin width of the quasar redshift classes (<= 0: classes by "
                             "first and last wavelength)")
     group.add_argument("--mask-model", choices=("kept-fraction", "gaps", "common-only"),

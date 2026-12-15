@@ -178,7 +178,7 @@ of this package.
    weight of all forest pixels at each wavelength), times a per-forest amplitude a_f (least
    squares).
 2. **Forest classes.** Each forest is replaced by the representative forest of its class:
-   z_qso bin (`--z-class-step`, default 0.05), mask class and continuum-projection order.
+   z_qso bin (`--z-class-step`, default 0.1), mask class and continuum-projection order.
    The representative first and last pixels are the means of the class members, on the
    common pixel grid. Forests without `z_qso` are classed by first and last wavelength
    (`--lambda-class-step`, default 60 Å). The S blocks are the Xi1D blocks of the
@@ -222,6 +222,7 @@ DESI DR3 matterhorn-v2, HEALPix pixel 800 (884 forests in the pixel, 15,588 with
 partners, 9.4 × 10⁵ forest pairs), rebin 3, 50 × 50 bins of 4 h⁻¹ Mpc, `--reproject`. The
 reference is the exact leading-term covariance of the same pixel (`picca_wick_leading.py`).
 The level is the median ratio of the diagonals; the other columns are relative to it.
+Mask models, with z_qso classes of 0.05:
 
 | Mask model | Classes | Cells | Level | Weights WE | Diagonal, 5–95% | Gen. eigenvalues, 1–99% |
 |---|---|---|---|---|---|---|
@@ -231,7 +232,18 @@ The level is the median ratio of the diagonals; the other columns are relative t
 
 In all models the rms difference of the correlation coefficients is ≤ 0.001.
 
-The remaining level offset, about −4%, comes from the weight model a_f mw(λ). Tests on
+Class width, kept fraction (`--z-class-step`; kernel time on 128 ranks):
+
+| z_qso step | Classes | Cells | Kernels | Level | Weights WE | Diagonal, 5–95% | Gen. eigenvalues, 1–99% (min) |
+|---|---|---|---|---|---|---|---|
+| 0.05 | 48 | 155,192 | 129 s | 0.959 | 1.004 | 0.979–1.014 | 0.92–1.10 (0.91) |
+| 0.1 (default) | 25 | 60,548 | 64 s | 0.951 | 1.007 | 0.977–1.017 | 0.92–1.10 (0.90) |
+| 0.2 | 13 | 20,578 | 28 s | 0.937 | 1.017 | 0.963–1.017 | 0.90–1.11 (0.85) |
+
+0.1 halves the kernel time for a 0.8% change of level; at 0.2 the level, the weights
+(5% at the 95th percentile) and the eigenvalue tails degrade.
+
+The remaining level offset, about −4% (−5% with the default classes), comes mostly from the weight model a_f mw(λ). Tests on
 20,000 sampled pairs of the same pixel show that the classes and the θ grid contribute
 < 1.5% to the level, and replacing the per-forest weights by mw(λ) alone (no a_f) halves
 the covariance.
@@ -239,11 +251,11 @@ the covariance.
 ### Cost
 
 One kernel per populated cell, at about the cost of one forest pair. For a single pixel
-the cells hold a few pairs each (pixel 800: 6 pairs per cell with z_qso classes). On one
-128-rank node, pixel 800 took about 2 min of kernels with the kept fraction and 4 min with
-gap classes, against 16 rank-hours for the exact terms. For the full survey (about 10⁹
-pairs) the number of cells saturates at (θ bins) × (class pairs): about 4 × 10⁵ cells with
-z_qso classes (kept fraction or single gap) and about 10⁷ with gap classes.
+the cells hold a few pairs each (pixel 800: 16 pairs per cell with the default classes). On one 128-rank node, pixel 800
+took about 1 min of kernels with the defaults, 2 min with z_qso classes of 0.05 and 4 min
+with gap classes, against 16 rank-hours for the exact terms. For the full survey (about
+10⁹ pairs) the number of cells saturates at (θ bins) × (class pairs): about 10⁵ cells with
+the default classes, 4 × 10⁵ with z_qso classes of 0.05 and about 10⁷ with gap classes.
 
 ```bash
 srun -n 128 -c 2 picca_wick_factorized.py --in-dir deltas/ --xi1d xi1d.fits.gz --reproject \

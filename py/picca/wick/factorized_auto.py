@@ -24,7 +24,7 @@ C_AB = N_AB / (W_A W_B), the normalization of the exact estimator.
 Classes
 -------
 - Wavelength range: the background-quasar redshift in bins of ``z_class_step`` (default
-  0.05), or, for forests without ``z_qso``, the first and last unmasked pixel in bins of
+  0.1), or, for forests without ``z_qso``, the first and last unmasked pixel in bins of
   ``lambda_class_step`` (default 60 A). The representative first and last pixels are the
   means of the class members, on the common pixel grid.
 - Masks (configurable, see :class:`ForestClasses`): a common observed-frame mask (grid
@@ -43,10 +43,11 @@ only a few coarse steps.
 
 Validation on DESI DR3 matterhorn-v2, HEALPix pixel 800 (15,588 forests with partners,
 rebin 3, 50 x 50 bins of 4 h⁻¹ Mpc), against the exact leading terms of the same pixel:
-with the default ``kept_fraction=True`` the covariance is 0.959 of the exact one in overall level,
-with the diagonal shape within 0.979-1.014 (5-95% of the bins), 98% of the generalized
-eigenvalues within 0.92-1.10 of the level and estimator weights within 0.4%. The level
-offset comes from the weight model a_f mw(λ); see the README for the other mask models.
+with the defaults (``kept_fraction=True``, ``z_class_step=0.1``) the covariance is 0.951 of
+the exact one in overall level, with the diagonal shape within 0.977-1.017 (5-95% of the
+bins), 98% of the generalized eigenvalues within 0.92-1.10 of the level and estimator
+weights within 0.7%. The level offset comes mostly from the weight model a_f mw(λ); see
+the README for the other mask models and class widths.
 
 The leading terms are not the full Gaussian covariance; see ``picca/wick/README.md``.
 """
@@ -295,7 +296,7 @@ class ForestClasses:
     lambda_class_step : float, default=60.0
         Bin width in Angstrom of the first and last wavelength of the forests, used when
         ``z_class_step`` is None or a forest has no ``z_qso``.
-    z_class_step : float or None, default=0.05
+    z_class_step : float or None, default=0.1
         Bin width of the background-quasar redshift. The wavelength-range class is then
         the z_qso bin (the representative first and last pixels are the means of the
         members).
@@ -315,7 +316,7 @@ class ForestClasses:
     V6 the defaults.
     """
 
-    def __init__(self, forests, orders, grid, lambda_class_step=60.0, z_class_step=0.05,
+    def __init__(self, forests, orders, grid, lambda_class_step=60.0, z_class_step=0.1,
                  mask_fraction_edges=DEFAULT_MASK_FRACTION_EDGES, common_mask_threshold=0.5):
         self.grid = grid
         n_forest = len(forests)
@@ -566,7 +567,7 @@ def pair_histogram(forests, labels, amplitudes, theta_grid, neighbours, n_class,
 
 def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda_abs, *,
                                neighbours, reproject=True, theta_grid=None,
-                               lambda_class_step=60.0, z_class_step=0.05,
+                               lambda_class_step=60.0, z_class_step=0.1,
                                mask_fraction_edges=None,
                                common_mask_threshold=0.5, kept_fraction=True,
                                pair_rule="picca_ra",
