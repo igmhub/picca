@@ -572,7 +572,7 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
                                common_mask_threshold=0.5, kept_fraction=True,
                                pair_rule="picca_ra",
                                assigned=None, terms=AUTO_TERMS, comm=None, log=None,
-                               log_interval=60.0):
+                               log_interval=60.0, three_forest=None):
     """Factorized leading auto Wick terms (see the module docstring).
 
     Parameters
@@ -613,12 +613,18 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
     assigned : ndarray of bool, optional
         Forests whose pairs are accumulated (region); default all.
     terms : sequence of str
-        Subset of T1-T3.
+        Subset of T1-T3, and ``TSX`` for the 3-forest term (requires ``three_forest``).
+        Without T1-T3 only the weights of the cells are computed.
     comm : mpi4py communicator, optional
     log : callable, optional
         ``log(message)`` on rank 0.
     log_interval : float
         Seconds between progress messages of the kernel loop.
+    three_forest : dict, optional
+        Options of the 3-forest term: ``xi`` (:class:`MeasuredXi`, required) and the
+        keyword arguments of
+        :func:`picca.wick.factorized_three_forest.factorized_three_forest_numerator`
+        (``z_class_step``, ``theta_grid``, ``ring_step``, ``phi_resolution``).
 
     Returns
     -------
@@ -626,7 +632,11 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
         ``terms``, ``covariance``, ``weights`` and ``valid_bins`` as
         :func:`picca.wick.auto_covariance`, and ``diagnostics`` (dict).
     """
-    selected = select_terms(terms, AUTO_TERMS)
+    with_three = "TSX" in terms
+    if with_three and three_forest is None:
+        raise ValueError("The TSX term needs the three_forest options (measured ξ)")
+    leading = [term for term in terms if term != "TSX"]
+    selected = select_terms(leading, AUTO_TERMS) if leading else []
     rank, size = (0, 1) if comm is None else (comm.rank, comm.size)
 
     def say(message):
@@ -692,6 +702,8 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
             continue
         weights += n1[cell] * np.bincount(bins[valid], weights=pair_weights[valid],
                                           minlength=binning.size)
+        if not selected:
+            continue
         active, kernel = pair_leading_terms(bins, pair_weights,
                                             representatives.block(label_f[cell]),
                                             representatives.block(label_g[cell]))
@@ -707,8 +719,20 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
         from mpi4py import MPI
 
         comm.Allreduce(MPI.IN_PLACE, weights, op=MPI.SUM)
+    three_diagnostics = None
+    if with_three:
+        from .factorized_three_forest import factorized_three_forest_numerator
+
+        options = dict(three_forest)
+        xi = options.pop("xi")
+        numerators["TSX"], three_diagnostics = factorized_three_forest_numerator(
+            forests, orders, xi1d, xi, binning, distances, lambda_abs,
+            neighbours=neighbours, grid=grid, weight_model=weight_model,
+            reproject=reproject, lambda_class_step=lambda_class_step,
+            common_mask_threshold=common_mask_threshold, kept_fraction=kept_fraction,
+            assigned=assigned, comm=comm, log=log, log_interval=log_interval, **options)
     result = normalize_numerators(numerators, weights, comm)
-    result["diagnostics"] = {
+    result["diagnostics"] = {"three_forest": three_diagnostics,
         "n_classes": classes.size,
         "n_cells": len(cells),
         "n_theta": theta_grid.size,

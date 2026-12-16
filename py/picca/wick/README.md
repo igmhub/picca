@@ -95,6 +95,7 @@ negative eigenvalues out of 5000), while the auto covariance was positive defini
 | `mpi_utils` | fail-fast collectives, cost-balanced work split, reductions |
 | `run_leading_terms` | command-line entry point `picca_wick_leading.py` |
 | `factorized_auto` | factorized leading auto terms: weight model, forest classes, θ grid, pair histogram |
+| `factorized_three_forest` | factorized 3-forest (S × ξ) term: measured ξ, azimuthal average, neighbour moments, kernel, brute-force reference |
 | `run_factorized` | command-line entry point `picca_wick_factorized.py` |
 
 `mpi4py` is optional and is not a picca dependency. Without it, or with a single process, the
@@ -266,6 +267,56 @@ The output has the format of `picca_wick_leading.py` (HDUs `COV` and `TERMS`). T
 records the factorization options (`MASKMOD`: mask model) and diagnostics (classes, cells, pairs, weight-model
 residual, mean masked fraction). `WE` is the factorized estimate of the estimator weights.
 Only the auto-correlation is implemented, without per-pixel output.
+
+## Factorized 3-forest term (S × ξ)
+
+Two forest pairs that share exactly one forest c, {c, a} and {c, b} with a ≠ b, contribute
+through the same-forest covariance of c and the cross-forest correlation ξ between a and b:
+
+    T_SX[A,B] = 1/(W_A W_B) Σ_c Σ_{a≠b} Σ_{i,k∈c} Σ_{j∈a} Σ_{l∈b} 1_A(i,j) 1_B(k,l) w_i w_k w_j w_l S̃_c[i,k] ξ(r_j − r_l)
+
+The other Wick pairing of the same configuration, ξ(i,l) ξ(j,k), is a ξ × ξ term and goes
+with the 4-forest term. ξ is the measured correlation (`cf_exp.fits.gz` of the same
+deltas: correlation of projected deltas of different forests), scaled per bin by
+(1 + z)^γ (`--xi-gamma`, default 3.8), linearly interpolated and zero beyond its range.
+The term is linear in ξ, so the noise of the measurement adds scatter but no bias.
+
+Factorization (`factorized_three_forest`):
+- **central forest**: representative of its class, z_qso classes of
+  `--three-z-class-step` (default 0.2), weights a_c mw(λ), kept fraction r_c;
+- **neighbours**: only their angle to c is kept, in θ bins α, β (default: 0.0025° up to
+  0.1°, then `--three-theta-step` 0.02°). With a coverage independent of the angle, every
+  neighbour is replaced by a mean line with weights mw(λ) q(λ), where
+  q(λ) = Σ_a a_a v_a(λ) / Σ_a a_a is the amplitude-weighted fraction of forests with a
+  valid pixel at λ (forest ends and masks);
+- **azimuth**: the angle between a and b around c is uniform, so ξ is averaged over the
+  azimuth: X_αβ[j,l] = ⟨ξ(|d_j − d_l|, s (D_j + D_l)/2)⟩_φ (1 + z_jl)^γ, with
+  s² = θ_α² + θ_β² − 2 θ_α θ_β cos φ, from a table of ring–ring averages
+  (`--ring-step`, `--phi-resolution`).
+
+Then N_AB = Σ_C Σ_{α,β} Q_C(α,β) K_AB(C,α,β), with
+Q_C(α,β) = Σ_{c∈C} a_c² r_c [h_c(α) h_c(β) − δ_αβ Σ_{a∈α} a_a²], h_c(α) = Σ_{a∈α} a_a
+(the a = b pairs removed exactly), and the kernel
+K_AB = Σ H^α_A[i,j] S̃_C[i,k] H^β_B[k,l] X_αβ[j,l], H^α_A[i,j] = 1_A(i,j;θ_α) mw_i mw_j q_j,
+once per cell (C, α ≤ β). The cos(s/2) factor of r∥ between the two neighbours is omitted
+(less than 5 × 10⁻⁴ for s < 3.5°).
+
+Tests: the kernel against a naive four-index sum; the factorization is exact (to the
+omitted cos(s/2)) for identical forests with θ at the bin centres and a ξ independent of
+r⊥. With r⊥ dependence, small lattices give 0.82–0.89 of the exact term: most of their
+forests are at an edge, where the two neighbours tend to be on the same side, closer than
+for uniform azimuths. `exact_three_forest_numerator` is the brute-force reference
+(real geometry and azimuths) for validation on data.
+
+Cost: one kernel per cell, about 0.25 s on one core (central representative of 234 pixels,
+mean line window of 363 pixels); about 2.6 × 10⁵ cells with the defaults, about 18
+rank-hours for the full survey (estimate). The kernel stage needs no forest catalogue.
+
+```bash
+srun -n 128 -c 2 picca_wick_factorized.py ... --terms T1 T2 T3 TSX --xi cf_exp.fits.gz
+```
+
+`--terms TSX` alone computes only the 3-forest term (and the weights, which are cheap).
 
 ## Tests
 

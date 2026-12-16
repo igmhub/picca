@@ -21,7 +21,6 @@ import numpy as np
 from picca import constants, io
 
 from .estimator_geometry import Binning, SkyNeighbours
-from .exact_covariance import AUTO_TERMS
 from .factorized_auto import DEFAULT_MASK_FRACTION_EDGES, ThetaGrid, factorized_auto_covariance
 from .mpi_utils import run_or_abort
 from .run_leading_terms import file_sha256, read_catalogues, write_covariance
@@ -99,6 +98,29 @@ def parse_arguments(cmdargs=None):
                        help="Missing fraction above which a grid pixel is commonly masked")
     group.add_argument("--no-common-mask", action="store_true",
                        help="No common observed-frame mask")
+    group = parser.add_argument_group("3-forest term (S x ξ)")
+    group.add_argument("--terms", nargs="+", choices=("T1", "T2", "T3", "TSX"),
+                       default=["T1", "T2", "T3"],
+                       help="Terms to compute; TSX is the 3-forest term and needs --xi. "
+                            "Without T1-T3 only the weights are computed (fast)")
+    group.add_argument("--xi", type=Path, default=None,
+                       help="Measured auto-correlation (picca_export output, cf_exp.fits.gz)")
+    group.add_argument("--xi-column", default=None,
+                       help="Correlation column of --xi (default DA, else DA_BLIND)")
+    group.add_argument("--xi-gamma", type=float, default=3.8,
+                       help="Redshift evolution of ξ: (1 + z)^gamma")
+    group.add_argument("--three-z-class-step", type=float, default=0.2,
+                       help="z_qso class width of the central forests")
+    group.add_argument("--three-theta-fine-max", type=float, default=0.1,
+                       help="End of the fine neighbour θ steps [deg]")
+    group.add_argument("--three-theta-fine-step", type=float, default=0.0025,
+                       help="Fine neighbour θ step [deg]")
+    group.add_argument("--three-theta-step", type=float, default=0.02,
+                       help="Coarse neighbour θ step [deg]")
+    group.add_argument("--ring-step", type=float, default=1.0,
+                       help="Tabulation step of the azimuthal ξ average [h^-1 Mpc]")
+    group.add_argument("--phi-resolution", type=float, default=0.5,
+                       help="Arc length between azimuth nodes [h^-1 Mpc]")
     parser.add_argument("--log-interval", type=float, default=60.0,
                         help="Seconds between kernel-loop progress messages")
     args = parser.parse_args(cmdargs)
@@ -106,6 +128,8 @@ def parse_arguments(cmdargs=None):
     args.drq = None
     if args.rp_min < 0:
         raise ValueError("The auto-correlation is folded: --rp-min must be non-negative")
+    if "TSX" in args.terms and args.xi is None:
+        raise ValueError("--terms TSX needs --xi")
     return args
 
 
@@ -165,6 +189,19 @@ def compute(args, comm):
     edges = args.mask_fraction_edges if args.mask_model == "gaps" else None
     threshold = None if args.no_common_mask else args.common_mask_threshold
 
+    three_forest = None
+    if "TSX" in args.terms:
+        from .factorized_three_forest import MeasuredXi
+
+        three_forest = {
+            "xi": MeasuredXi.from_fits(args.xi, args.xi_column, args.xi_gamma),
+            "z_class_step": args.three_z_class_step if args.three_z_class_step > 0 else None,
+            "theta_grid": ThetaGrid.hybrid(theta_max, np.radians(args.three_theta_fine_max),
+                                           np.radians(args.three_theta_fine_step),
+                                           np.radians(args.three_theta_step)),
+            "ring_step": args.ring_step,
+            "phi_resolution": args.phi_resolution,
+        }
     result = factorized_auto_covariance(
         forests, orders, xi1d, binning, distances, constants.ABSORBER_IGM[args.lambda_abs],
         neighbours=neighbours, reproject=args.reproject, theta_grid=theta_grid,
@@ -172,14 +209,14 @@ def compute(args, comm):
         z_class_step=args.z_class_step if args.z_class_step > 0 else None,
         mask_fraction_edges=edges,
         common_mask_threshold=threshold, kept_fraction=kept_fraction,
-        pair_rule=args.pair_rule, assigned=assigned,
-        comm=comm, log=log, log_interval=args.log_interval)
+        pair_rule=args.pair_rule, assigned=assigned, terms=args.terms,
+        comm=comm, log=log, log_interval=args.log_interval, three_forest=three_forest)
 
     if rank == 0:
         diag = result["diagnostics"]
         header = [
             {"name": "CORR", "value": "cf", "comment": "Correlation: cf (auto)"},
-            {"name": "TERMS", "value": ",".join(AUTO_TERMS), "comment": "Leading Wick terms"},
+            {"name": "TERMS", "value": ",".join(args.terms), "comment": "Wick terms"},
             {"name": "METHOD", "value": "factorized",
              "comment": "Factorized leading terms (picca.wick.factorized_auto)"},
             {"name": "RPMIN", "value": args.rp_min, "comment": "Min r-parallel [h^-1 Mpc]"},
@@ -227,10 +264,30 @@ def compute(args, comm):
             {"name": "MASKFRAC", "value": diag["mean_masked_fraction"],
              "comment": "Mean masked fraction"},
         ]
+        three = diag["three_forest"]
+        if three is not None:
+            header += [
+                {"name": "XIFILE", "value": args.xi.name, "comment": "Measured ξ (TSX)"},
+                {"name": "XISHA", "value": file_sha256(args.xi), "comment": "SHA-256 of ξ"},
+                {"name": "XIGAMMA", "value": args.xi_gamma, "comment": "ξ evolution exponent"},
+                {"name": "ZCL3STEP", "value": args.three_z_class_step,
+                 "comment": "TSX central z_qso class step"},
+                {"name": "TH3FMAX", "value": args.three_theta_fine_max,
+                 "comment": "TSX end of fine theta [deg]"},
+                {"name": "TH3FSTEP", "value": args.three_theta_fine_step,
+                 "comment": "TSX fine theta step [deg]"},
+                {"name": "TH3STEP", "value": args.three_theta_step,
+                 "comment": "TSX coarse theta step [deg]"},
+                {"name": "NCLASS3", "value": three["n_classes"], "comment": "TSX classes"},
+                {"name": "NCELL3", "value": three["n_cells"], "comment": "TSX cells"},
+                {"name": "NTHETA3", "value": three["n_theta"], "comment": "TSX theta bins"},
+                {"name": "NTRIPLE", "value": three["n_triples"],
+                 "comment": "TSX ordered neighbour pairs"},
+            ]
         if args.region_pixels is not None:
             header.append({"name": "REGION", "value": ",".join(map(str, args.region_pixels)),
                            "comment": "HEALPix pixels accumulated"})
-        write_covariance(args.out, result, AUTO_TERMS, header)
+        write_covariance(args.out, result, args.terms, header)
         log(f"wrote {args.out}")
 
 
