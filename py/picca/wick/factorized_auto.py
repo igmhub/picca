@@ -572,7 +572,7 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
                                common_mask_threshold=0.5, kept_fraction=True,
                                pair_rule="picca_ra",
                                assigned=None, terms=AUTO_TERMS, comm=None, log=None,
-                               log_interval=60.0, three_forest=None):
+                               log_interval=60.0, three_forest=None, four_forest=None):
     """Factorized leading auto Wick terms (see the module docstring).
 
     Parameters
@@ -625,6 +625,12 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
         keyword arguments of
         :func:`picca.wick.factorized_three_forest.factorized_three_forest_numerator`
         (``z_class_step``, ``theta_grid``, ``ring_step``, ``phi_resolution``).
+    four_forest : dict, optional
+        Options of the ξ x ξ term ``TXX``: ``xi`` (:class:`MeasuredXi`, required),
+        ``z_step`` (pair-redshift slices, default 0.05), ``nside`` (HEALPix map of the
+        effective solid angle, default 16) and the keyword arguments of
+        :func:`picca.wick.factorized_four_forest.four_forest_numerator` (``grid_step``,
+        ``sub_step``, ``phi_resolution``).
 
     Returns
     -------
@@ -635,7 +641,10 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
     with_three = "TSX" in terms
     if with_three and three_forest is None:
         raise ValueError("The TSX term needs the three_forest options (measured ξ)")
-    leading = [term for term in terms if term != "TSX"]
+    with_four = "TXX" in terms
+    if with_four and four_forest is None:
+        raise ValueError("The TXX term needs the four_forest options (measured ξ)")
+    leading = [term for term in terms if term not in ("TSX", "TXX")]
     selected = select_terms(leading, AUTO_TERMS) if leading else []
     rank, size = (0, 1) if comm is None else (comm.rank, comm.size)
 
@@ -688,6 +697,15 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
 
     numerators = {term: np.zeros((binning.size, binning.size)) for term in selected}
     weights = np.zeros(binning.size)
+    if with_four:
+        from .factorized_four_forest import RedshiftSlices
+
+        four_options = dict(four_forest)
+        z_pixels = [10 ** f.log_lambda / lambda_abs - 1 for f in forests]
+        slices = RedshiftSlices(min(z.min() for z in z_pixels),
+                                max(z.max() for z in z_pixels),
+                                four_options.pop("z_step", 0.05))
+        slice_weights = np.zeros((binning.size, slices.size))
     centres = theta_grid.centres
     mine = np.flatnonzero(owner == rank)
     start = last_log = time.perf_counter()
@@ -702,6 +720,13 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
             continue
         weights += n1[cell] * np.bincount(bins[valid], weights=pair_weights[valid],
                                           minlength=binning.size)
+        if with_four:
+            z_pair = 0.5 * (10 ** first.log_lambda[:, None]
+                            + 10 ** second.log_lambda[None, :]) / lambda_abs - 1
+            index = bins[valid] * slices.size + slices.index(z_pair[valid])
+            slice_weights += n1[cell] * np.bincount(
+                index, weights=pair_weights[valid],
+                minlength=slice_weights.size).reshape(slice_weights.shape)
         if not selected:
             continue
         active, kernel = pair_leading_terms(bins, pair_weights,
@@ -719,6 +744,8 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
         from mpi4py import MPI
 
         comm.Allreduce(MPI.IN_PLACE, weights, op=MPI.SUM)
+        if with_four:
+            comm.Allreduce(MPI.IN_PLACE, slice_weights, op=MPI.SUM)
     three_diagnostics = None
     if with_three:
         from .factorized_three_forest import factorized_three_forest_numerator
@@ -731,8 +758,23 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
             reproject=reproject, lambda_class_step=lambda_class_step,
             common_mask_threshold=common_mask_threshold, kept_fraction=kept_fraction,
             assigned=assigned, comm=comm, log=log, log_interval=log_interval, **options)
+    four_diagnostics = None
+    if with_four:
+        from .factorized_four_forest import effective_solid_angle, four_forest_numerator
+
+        xi = four_options.pop("xi")
+        omega = effective_solid_angle(forests, four_options.pop("nside", 16), assigned)
+        numerator = np.zeros((binning.size, binning.size))
+        if rank == 0:  # the numerators are summed over ranks
+            numerator, four_diagnostics = four_forest_numerator(
+                xi, binning, slice_weights, slices, distances, omega,
+                log=say if log is not None else None, **four_options)
+        if comm is not None:
+            four_diagnostics = comm.bcast(four_diagnostics, root=0)
+        numerators["TXX"] = numerator
     result = normalize_numerators(numerators, weights, comm)
     result["diagnostics"] = {"three_forest": three_diagnostics,
+        "four_forest": four_diagnostics,
         "n_classes": classes.size,
         "n_cells": len(cells),
         "n_theta": theta_grid.size,

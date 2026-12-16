@@ -96,6 +96,7 @@ negative eigenvalues out of 5000), while the auto covariance was positive defini
 | `run_leading_terms` | command-line entry point `picca_wick_leading.py` |
 | `factorized_auto` | factorized leading auto terms: weight model, forest classes, θ grid, pair histogram |
 | `factorized_three_forest` | factorized 3-forest (S × ξ) term: measured ξ, azimuthal average, neighbour moments, kernel, brute-force reference |
+| `factorized_four_forest` | factorized ξ × ξ (4-forest) term: FFT self-convolution of ξ, bin average, effective solid angle |
 | `run_factorized` | command-line entry point `picca_wick_factorized.py` |
 
 `mpi4py` is optional and is not a picca dependency. Without it, or with a single process, the
@@ -317,6 +318,47 @@ srun -n 128 -c 2 picca_wick_factorized.py ... --terms T1 T2 T3 TSX --xi cf_exp.f
 ```
 
 `--terms TSX` alone computes only the 3-forest term (and the weights, which are cheap).
+
+## Factorized ξ × ξ term (4-forest)
+
+`TXX` is the covariance term without a same-forest factor,
+1/(W_A W_B) Σ_{(i,j)∈A} Σ_{(k,l)∈B} w_i w_j w_k w_l [ξ_ik ξ_jl + ξ_il ξ_jk]: four distinct
+forests, plus the ξ × ξ pairing of the 2- and 3-forest configurations.
+
+Continuum approximation (`factorized_four_forest`): every forest is the mean line at a
+random transverse position, so the weighted pixel density is smooth and locally constant
+over the kernel range (twice the ξ range). Then
+
+    T_XX[A, B] = G_AB Σ_z dW_A(z) dW_B(z) (1 + z)^(2γ) / dV_eff(z) / (W_A W_B),
+    G_AB = 2 <Z(s − t)>_{s∈A, t∈B},   Z(d) = ∫ d³u ξ0(u) ξ0(u + d),
+
+- Z: 3D FFT of ξ0 = ξ / (1 + z)^γ (same measured ξ and γ as TSX), 4 h⁻¹ Mpc cells.
+- G: bin average on 2 h⁻¹ Mpc sub-cells (r∥ both signs, r⊥ weighted ∝ r⊥, uniform
+  relative azimuth); 2500 × 2500 bins in about 1 s.
+- dW_A(z): estimator weights by pair-redshift slice (0.05), accumulated in the weight loop
+  of the 2-forest cells. dV_eff = Ω_eff D_M² Δχ with Ω_eff = ΔΩ (Σ m²)² / Σ m⁴, m the
+  nside-16 HEALPix map of forest weights.
+- Neglected: pixels on lines (the same-line part, about ∫ξ² along a line, is also in TSX),
+  quasar clustering, footprint edges within the kernel range, redshift dependence of the
+  shape of ξ.
+
+Tests: Z against the Gaussian result (< 1%), G against Monte Carlo bin averages (< 3%),
+the full formula against the sum over distinct quadruples of Poisson points in a periodic
+box (6 seeds: mean ratio 1.00–1.05, ±5–10% per seed), single-slice driver identity.
+
+On nevis-v0 (pixel-1190 region, scaled to the full survey with the 2-forest ratio), in
+units of the sub-sampling variance: 2-forest 0.82, 3-forest 0.074 (r⊥ < 40), ξ × ξ 0.019;
+sum 0.91. The sum matches the sub-sampling correlation of neighbouring r⊥ bins (Δr∥ = 0,
+Δr⊥ = 4: 0.084–0.095 vs 0.103; Δr⊥ = 8–32: within 0.005), and beyond Δr⊥ ≈ 50 the
+ξ × ξ term alone matches the sub-sampling covariance.
+
+Cost: the weight loop over the 2-forest cells (no kernel) plus about 2 s; run it alone
+with `--terms TXX`, or with the other terms at no extra kernel cost.
+
+    picca_wick_factorized.py ... --terms T1 T2 T3 TSX TXX --xi cf_exp.fits.gz
+
+Options: `--four-z-step`, `--four-nside`, `--four-grid-step`, `--four-sub-step`,
+`--four-phi-resolution`.
 
 ## Tests
 

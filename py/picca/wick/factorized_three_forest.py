@@ -54,20 +54,20 @@ DEFAULT_GAMMA = 3.8
 # Measured correlation function
 # --------------------------------------------------------------------------------------
 @njit(cache=True)
-def _xi_lookup(table, parallel_step, transverse_step, parallel_max, transverse_max,
-               r_par, r_perp):
-    """Bilinear interpolation of a (n_par, n_perp) table on regular bin centres.
+def _grid_lookup(table, parallel_step, transverse_step, parallel_max, transverse_max,
+                 offset, r_par, r_perp):
+    """Bilinear interpolation of a (n_par, n_perp) table sampled at (n + offset) x step.
 
-    Separations below the first centre or above the last one, within the binned range,
-    take the edge value; separations beyond the range give 0.
+    offset is 0.5 for bin centres, 0 for grid nodes. Separations outside the sampled
+    points but within the range take the edge value; separations beyond the range give 0.
     """
     if r_par < 0:
         r_par = -r_par
     if r_par >= parallel_max or r_perp >= transverse_max or r_perp < 0:
         return 0.0
     n_par, n_perp = table.shape
-    x = r_par / parallel_step - 0.5
-    y = r_perp / transverse_step - 0.5
+    x = r_par / parallel_step - offset
+    y = r_perp / transverse_step - offset
     if x <= 0:
         i0, fx = 0, 0.0
     elif x >= n_par - 1:
@@ -84,6 +84,14 @@ def _xi_lookup(table, parallel_step, transverse_step, parallel_max, transverse_m
         fy = y - j0
     return ((1 - fx) * ((1 - fy) * table[i0, j0] + fy * table[i0, j0 + 1])
             + fx * ((1 - fy) * table[i0 + 1, j0] + fy * table[i0 + 1, j0 + 1]))
+
+
+@njit(cache=True)
+def _xi_lookup(table, parallel_step, transverse_step, parallel_max, transverse_max,
+               r_par, r_perp):
+    """Bilinear interpolation of a (n_par, n_perp) table on regular bin centres."""
+    return _grid_lookup(table, parallel_step, transverse_step, parallel_max, transverse_max,
+                        0.5, r_par, r_perp)
 
 
 @dataclass(frozen=True)

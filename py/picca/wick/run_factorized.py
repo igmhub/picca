@@ -98,11 +98,11 @@ def parse_arguments(cmdargs=None):
                        help="Missing fraction above which a grid pixel is commonly masked")
     group.add_argument("--no-common-mask", action="store_true",
                        help="No common observed-frame mask")
-    group = parser.add_argument_group("3-forest term (S x ξ)")
-    group.add_argument("--terms", nargs="+", choices=("T1", "T2", "T3", "TSX"),
+    group = parser.add_argument_group("3-forest (S x ξ) and ξ x ξ terms")
+    group.add_argument("--terms", nargs="+", choices=("T1", "T2", "T3", "TSX", "TXX"),
                        default=["T1", "T2", "T3"],
-                       help="Terms to compute; TSX is the 3-forest term and needs --xi. "
-                            "Without T1-T3 only the weights are computed (fast)")
+                       help="Terms to compute; TSX (3-forest, S x ξ) and TXX (ξ x ξ) need "
+                            "--xi. Without T1-T3 only the weights are computed (fast)")
     group.add_argument("--xi", type=Path, default=None,
                        help="Measured auto-correlation (picca_export output, cf_exp.fits.gz)")
     group.add_argument("--xi-column", default=None,
@@ -121,6 +121,16 @@ def parse_arguments(cmdargs=None):
                        help="Tabulation step of the azimuthal ξ average [h^-1 Mpc]")
     group.add_argument("--phi-resolution", type=float, default=0.5,
                        help="Arc length between azimuth nodes [h^-1 Mpc]")
+    group.add_argument("--four-z-step", type=float, default=0.05,
+                       help="TXX pair-redshift slice width")
+    group.add_argument("--four-nside", type=int, default=16,
+                       help="TXX HEALPix nside of the effective solid angle")
+    group.add_argument("--four-grid-step", type=float, default=4.0,
+                       help="TXX FFT cell size of the ξ self-convolution [h^-1 Mpc]")
+    group.add_argument("--four-sub-step", type=float, default=2.0,
+                       help="TXX sub-cell width of the bin average [h^-1 Mpc]")
+    group.add_argument("--four-phi-resolution", type=float, default=2.0,
+                       help="TXX arc length between azimuth nodes [h^-1 Mpc]")
     parser.add_argument("--log-interval", type=float, default=60.0,
                         help="Seconds between kernel-loop progress messages")
     args = parser.parse_args(cmdargs)
@@ -128,8 +138,8 @@ def parse_arguments(cmdargs=None):
     args.drq = None
     if args.rp_min < 0:
         raise ValueError("The auto-correlation is folded: --rp-min must be non-negative")
-    if "TSX" in args.terms and args.xi is None:
-        raise ValueError("--terms TSX needs --xi")
+    if {"TSX", "TXX"} & set(args.terms) and args.xi is None:
+        raise ValueError("--terms TSX and TXX need --xi")
     return args
 
 
@@ -202,6 +212,18 @@ def compute(args, comm):
             "ring_step": args.ring_step,
             "phi_resolution": args.phi_resolution,
         }
+    four_forest = None
+    if "TXX" in args.terms:
+        from .factorized_three_forest import MeasuredXi
+
+        four_forest = {
+            "xi": MeasuredXi.from_fits(args.xi, args.xi_column, args.xi_gamma),
+            "z_step": args.four_z_step,
+            "nside": args.four_nside,
+            "grid_step": args.four_grid_step,
+            "sub_step": args.four_sub_step,
+            "phi_resolution": args.four_phi_resolution,
+        }
     result = factorized_auto_covariance(
         forests, orders, xi1d, binning, distances, constants.ABSORBER_IGM[args.lambda_abs],
         neighbours=neighbours, reproject=args.reproject, theta_grid=theta_grid,
@@ -210,7 +232,8 @@ def compute(args, comm):
         mask_fraction_edges=edges,
         common_mask_threshold=threshold, kept_fraction=kept_fraction,
         pair_rule=args.pair_rule, assigned=assigned, terms=args.terms,
-        comm=comm, log=log, log_interval=args.log_interval, three_forest=three_forest)
+        comm=comm, log=log, log_interval=args.log_interval, three_forest=three_forest,
+        four_forest=four_forest)
 
     if rank == 0:
         diag = result["diagnostics"]
@@ -264,12 +287,15 @@ def compute(args, comm):
             {"name": "MASKFRAC", "value": diag["mean_masked_fraction"],
              "comment": "Mean masked fraction"},
         ]
+        if args.xi is not None and {"TSX", "TXX"} & set(args.terms):
+            header += [
+                {"name": "XIFILE", "value": args.xi.name, "comment": "Measured ξ"},
+                {"name": "XISHA", "value": file_sha256(args.xi), "comment": "SHA-256 of ξ"},
+                {"name": "XIGAMMA", "value": args.xi_gamma, "comment": "ξ evolution exponent"},
+            ]
         three = diag["three_forest"]
         if three is not None:
             header += [
-                {"name": "XIFILE", "value": args.xi.name, "comment": "Measured ξ (TSX)"},
-                {"name": "XISHA", "value": file_sha256(args.xi), "comment": "SHA-256 of ξ"},
-                {"name": "XIGAMMA", "value": args.xi_gamma, "comment": "ξ evolution exponent"},
                 {"name": "ZCL3STEP", "value": args.three_z_class_step,
                  "comment": "TSX central z_qso class step"},
                 {"name": "TH3FMAX", "value": args.three_theta_fine_max,
@@ -283,6 +309,20 @@ def compute(args, comm):
                 {"name": "NTHETA3", "value": three["n_theta"], "comment": "TSX theta bins"},
                 {"name": "NTRIPLE", "value": three["n_triples"],
                  "comment": "TSX ordered neighbour pairs"},
+            ]
+        four = diag["four_forest"]
+        if four is not None:
+            header += [
+                {"name": "Z4STEP", "value": args.four_z_step, "comment": "TXX z slice width"},
+                {"name": "NSIDE4", "value": args.four_nside, "comment": "TXX HEALPix nside"},
+                {"name": "OMEGAEFF", "value": four["omega_eff"] * (180 / np.pi) ** 2,
+                 "comment": "TXX effective solid angle [deg2]"},
+                {"name": "GRID4", "value": args.four_grid_step,
+                 "comment": "TXX FFT cell [h^-1 Mpc]"},
+                {"name": "SUB4", "value": args.four_sub_step,
+                 "comment": "TXX bin sub-cell [h^-1 Mpc]"},
+                {"name": "PHI4RES", "value": args.four_phi_resolution,
+                 "comment": "TXX azimuth resolution [h^-1 Mpc]"},
             ]
         if args.region_pixels is not None:
             header.append({"name": "REGION", "value": ",".join(map(str, args.region_pixels)),
