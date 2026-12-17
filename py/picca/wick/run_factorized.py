@@ -27,6 +27,22 @@ from .run_leading_terms import file_sha256, read_catalogues, write_covariance
 from .xi1d_covariance import Xi1DCovariance
 
 
+NFOREST_TERMS = {2: ("T1", "T2", "T3"), 3: ("TSX",), 4: ("TXX",)}
+"""Wick terms computed for each number of distinct forests (``--nforest``)."""
+
+
+def parse_nforest(value):
+    """Parse ``--nforest``: comma-separated numbers of forests among 2, 3, 4 (sorted tuple)."""
+    try:
+        numbers = {int(item) for item in value.split(",") if item.strip()}
+    except ValueError:
+        numbers = None
+    if not numbers or not numbers <= set(NFOREST_TERMS):
+        raise argparse.ArgumentTypeError(
+            f"expected a comma-separated list among 2,3,4, got {value!r}")
+    return tuple(sorted(numbers))
+
+
 def parse_arguments(cmdargs=None):
     """Parse the command-line options (argparse.Namespace)."""
     parser = argparse.ArgumentParser(
@@ -99,14 +115,16 @@ def parse_arguments(cmdargs=None):
     group.add_argument("--no-common-mask", action="store_true",
                        help="No common observed-frame mask")
     group = parser.add_argument_group("3-forest (S x ξ) and ξ x ξ terms")
-    group.add_argument("--terms", nargs="+", choices=("T1", "T2", "T3", "TSX", "TXX"),
-                       default=["T1", "T2", "T3"],
-                       help="Terms to compute; TSX (3-forest, S x ξ) and TXX (ξ x ξ) need "
-                            "--xi. Without T1-T3 only the weights are computed (fast)")
-    group.add_argument("--xi", type=Path, default=None,
-                       help="Measured auto-correlation (picca_export output, cf_exp.fits.gz)")
+    group.add_argument("--nforest", type=parse_nforest, default="2,3,4",
+                       help="Comma-separated numbers of distinct forests of the Wick terms: "
+                            "2 (S x S, terms T1 T2 T3), 3 (S x ξ, term TSX), 4 (ξ x ξ, term "
+                            "TXX). 3 and 4 need --xi2d. Without 2 the 2-forest kernels are "
+                            "skipped (the weights are always computed)")
+    group.add_argument("--xi2d", type=Path, default=None,
+                       help="Measured 2D auto-correlation (picca_export output, "
+                            "cf_exp.fits.gz), for --nforest 3 and 4")
     group.add_argument("--xi-column", default=None,
-                       help="Correlation column of --xi (default DA, else DA_BLIND)")
+                       help="Correlation column of --xi2d (default DA, else DA_BLIND)")
     group.add_argument("--xi-gamma", type=float, default=3.8,
                        help="Redshift evolution of ξ: (1 + z)^gamma")
     group.add_argument("--three-z-class-step", type=float, default=0.2,
@@ -138,8 +156,10 @@ def parse_arguments(cmdargs=None):
     args.drq = None
     if args.rp_min < 0:
         raise ValueError("The auto-correlation is folded: --rp-min must be non-negative")
-    if {"TSX", "TXX"} & set(args.terms) and args.xi is None:
-        raise ValueError("--terms TSX and TXX need --xi")
+    args.terms = [term for n in args.nforest for term in NFOREST_TERMS[n]]
+    if {3, 4} & set(args.nforest) and args.xi2d is None:
+        raise ValueError("--nforest 3 and 4 need --xi2d (cf_exp.fits.gz); "
+                         "use --nforest 2 for the 2-forest terms only")
     return args
 
 
@@ -204,7 +224,7 @@ def compute(args, comm):
         from .factorized_three_forest import MeasuredXi
 
         three_forest = {
-            "xi": MeasuredXi.from_fits(args.xi, args.xi_column, args.xi_gamma),
+            "xi": MeasuredXi.from_fits(args.xi2d, args.xi_column, args.xi_gamma),
             "z_class_step": args.three_z_class_step if args.three_z_class_step > 0 else None,
             "theta_grid": ThetaGrid.hybrid(theta_max, np.radians(args.three_theta_fine_max),
                                            np.radians(args.three_theta_fine_step),
@@ -217,7 +237,7 @@ def compute(args, comm):
         from .factorized_three_forest import MeasuredXi
 
         four_forest = {
-            "xi": MeasuredXi.from_fits(args.xi, args.xi_column, args.xi_gamma),
+            "xi": MeasuredXi.from_fits(args.xi2d, args.xi_column, args.xi_gamma),
             "z_step": args.four_z_step,
             "nside": args.four_nside,
             "grid_step": args.four_grid_step,
@@ -240,6 +260,8 @@ def compute(args, comm):
         header = [
             {"name": "CORR", "value": "cf", "comment": "Correlation: cf (auto)"},
             {"name": "TERMS", "value": ",".join(args.terms), "comment": "Wick terms"},
+            {"name": "NFWICK", "value": ",".join(map(str, args.nforest)),
+             "comment": "Numbers of forests of the Wick terms (--nforest)"},
             {"name": "METHOD", "value": "factorized",
              "comment": "Factorized leading terms (picca.wick.factorized_auto)"},
             {"name": "RPMIN", "value": args.rp_min, "comment": "Min r-parallel [h^-1 Mpc]"},
@@ -287,10 +309,10 @@ def compute(args, comm):
             {"name": "MASKFRAC", "value": diag["mean_masked_fraction"],
              "comment": "Mean masked fraction"},
         ]
-        if args.xi is not None and {"TSX", "TXX"} & set(args.terms):
+        if args.xi2d is not None and {3, 4} & set(args.nforest):
             header += [
-                {"name": "XIFILE", "value": args.xi.name, "comment": "Measured ξ"},
-                {"name": "XISHA", "value": file_sha256(args.xi), "comment": "SHA-256 of ξ"},
+                {"name": "XIFILE", "value": args.xi2d.name, "comment": "Measured ξ"},
+                {"name": "XISHA", "value": file_sha256(args.xi2d), "comment": "SHA-256 of ξ"},
                 {"name": "XIGAMMA", "value": args.xi_gamma, "comment": "ξ evolution exponent"},
             ]
         three = diag["three_forest"]

@@ -261,8 +261,13 @@ the default classes, 4 × 10⁵ with z_qso classes of 0.05 and about 10⁷ with 
 
 ```bash
 srun -n 128 -c 2 picca_wick_factorized.py --in-dir deltas/ --xi1d xi1d.fits.gz --reproject \
-    --rebin-factor 3 --rp-max 200 --rt-max 200 --np 50 --nt 50 --out wick_cf_factorized.fits
+    --rebin-factor 3 --rp-max 200 --rt-max 200 --np 50 --nt 50 --nforest 2 \
+    --out wick_cf_factorized.fits
 ```
+
+`--nforest` selects the Wick terms by number of distinct forests: 2 (T1 T2 T3, this
+section), 3 (TSX) and 4 (TXX), default `2,3,4`; 3 and 4 need the measured 2D
+correlation `--xi2d` (sections below).
 
 The output has the format of `picca_wick_leading.py` (HDUs `COV` and `TERMS`). The header
 records the factorization options (`MASKMOD`: mask model) and diagnostics (classes, cells, pairs, weight-model
@@ -314,10 +319,10 @@ mean line window of 363 pixels); about 2.6 × 10⁵ cells with the defaults, abo
 rank-hours for the full survey (estimate). The kernel stage needs no forest catalogue.
 
 ```bash
-srun -n 128 -c 2 picca_wick_factorized.py ... --terms T1 T2 T3 TSX --xi cf_exp.fits.gz
+srun -n 128 -c 2 picca_wick_factorized.py ... --nforest 2,3 --xi2d cf_exp.fits.gz
 ```
 
-`--terms TSX` alone computes only the 3-forest term (and the weights, which are cheap).
+`--nforest 3` alone computes only the 3-forest term (and the weights, which are cheap).
 
 ## Factorized ξ × ξ term (4-forest)
 
@@ -353,9 +358,9 @@ sum 0.91. The sum matches the sub-sampling correlation of neighbouring r⊥ bins
 ξ × ξ term alone matches the sub-sampling covariance.
 
 Cost: the weight loop over the 2-forest cells (no kernel) plus about 2 s; run it alone
-with `--terms TXX`, or with the other terms at no extra kernel cost.
+with `--nforest 4`, or with the other terms at no extra kernel cost.
 
-    picca_wick_factorized.py ... --terms T1 T2 T3 TSX TXX --xi cf_exp.fits.gz
+    picca_wick_factorized.py ... --nforest 2,3,4 --xi2d cf_exp.fits.gz
 
 Options: `--four-z-step`, `--four-nside`, `--four-grid-step`, `--four-sub-step`,
 `--four-phi-resolution`.
