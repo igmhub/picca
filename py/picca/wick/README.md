@@ -211,6 +211,7 @@ from all representative forests. `--mask-model` selects how the other masks are 
 | gap classes | `--mask-model gaps` | one central gap of the class-mean masked fraction (`--mask-fraction-edges`) | z_qso × masked fraction |
 | single gap | `--mask-model gaps --mask-fraction-edges 0 1` | one central gap of the mean masked fraction | z_qso |
 | common mask only | `--mask-model common-only` | complete | z_qso |
+| mean coverage | `--mask-model mean-coverage` | all pixels of the class members, no common mask; estimator weights mw1_C(λ) and pair moments M_C[i, k] in the numerators, class means with zeros for missing pixels | z_qso |
 
 To first order the leading terms and the weights scale as the number of pixel pairs
 n_f n_g, so the kept fraction enters as one more per-forest factor:
@@ -218,6 +219,28 @@ n1 = Σ a_f a_g r_f r_g and n2 = Σ a_f² a_g² r_f r_g. This matches the weight
 numerator at once. A single gap cannot match both when the masks are correlated with the
 weight amplitudes, which is the case in the DESI data: forests more than 12% masked have
 amplitudes 30% higher than forests less than 2% masked.
+
+Mean coverage (test, 2-forest terms only): within each class C, every member is padded to
+the full grid with zero weights (masked pixels, pixels removed from the delta file with
+zero weight, pixels beyond its ends). The representative forest covers the pixels where a
+member has data.
+
+- Estimator weights: mw1_C = Σ_{f∈C} w_f / Σ_{f∈C} a_f (mean of u = w / a_f weighted by
+  a_f). Then Σ_{f∈C} a_f mw1_C(λ) = Σ_{f∈C} w_f(λ) at every pixel: the estimator weights
+  summed over the pairs of any two classes are exact at every separation.
+- Numerators: they depend on the weights of each forest only through w_i w_k S_f[i, k]
+  (all of T1, T2, T3). The representative uses the class pair moments
+  M_C[i, k] = Σ_{f∈C} w_f(i) w_f(k) / Σ_{f∈C} a_f² in place of w_i w_k (S block times
+  M_C, unit numerator weights): exact for the second moments of the class at every
+  separation, masks (1 − p within one mask, (1 − p)² far apart), forest ends (M_C = 0 for
+  pairs no member contains) and spread of the weight shapes included. The Xi1D
+  correlation is set to 0 at lags longer than any forest (no measured pairs; M_C = 0).
+
+Means weighted by a_f and a_f² matter: unweighted means overweight the faint forests,
+whose weight shapes are the most extreme (pixel 800: level 1.44). Remaining
+approximations: the continuum projection of the representative (over the class union)
+instead of each forest's, the classes and the θ grid. The header records <mw1_C / mw>
+(`COVMW1`) and <M_C[i, i]> / <mw1_C²> (`COVQEXC`).
 
 ### Validation
 

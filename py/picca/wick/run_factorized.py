@@ -101,11 +101,15 @@ def parse_arguments(cmdargs=None):
     group.add_argument("--z-class-step", type=float, default=0.1,
                        help="Bin width of the quasar redshift classes (<= 0: classes by "
                             "first and last wavelength)")
-    group.add_argument("--mask-model", choices=("kept-fraction", "gaps", "common-only"),
+    group.add_argument("--mask-model",
+                       choices=("kept-fraction", "gaps", "common-only", "mean-coverage"),
                        default="kept-fraction",
                        help="Masks beyond the common mask: per-forest kept-pixel fractions on "
                             "complete representative forests (default), central gaps per "
-                            "masked-fraction class (see --mask-fraction-edges), or ignored")
+                            "masked-fraction class (see --mask-fraction-edges), or ignored; "
+                            "mean-coverage: no common mask, per-class mean weights (estimator "
+                            "weights) and pair moments (numerators) of w / a_f on the full "
+                            "grid, missing pixels as zero weights (2-forest terms only)")
     group.add_argument("--mask-fraction-edges", type=float, nargs="+",
                        default=list(DEFAULT_MASK_FRACTION_EDGES),
                        help="Edges of the masked-fraction classes of --mask-model gaps "
@@ -165,6 +169,9 @@ def parse_arguments(cmdargs=None):
     if {3, 4} & set(args.nforest) and args.xi2d is None:
         raise ValueError("--nforest 3 and 4 need --xi2d (cf_exp.fits.gz); "
                          "use --nforest 2 for the 2-forest terms only")
+    if args.mask_model == "mean-coverage" and 3 in args.nforest:
+        raise ValueError("--mask-model mean-coverage is implemented for --nforest 2 (and 4) "
+                         "only")
     return args
 
 
@@ -223,6 +230,9 @@ def compute(args, comm):
     kept_fraction = args.mask_model == "kept-fraction"
     edges = args.mask_fraction_edges if args.mask_model == "gaps" else None
     threshold = None if args.no_common_mask else args.common_mask_threshold
+    mean_coverage = args.mask_model == "mean-coverage"
+    if mean_coverage:
+        threshold = None
 
     three_forest = None
     if "TSX" in args.terms:
@@ -256,6 +266,7 @@ def compute(args, comm):
         z_class_step=args.z_class_step if args.z_class_step > 0 else None,
         mask_fraction_edges=edges,
         common_mask_threshold=threshold, kept_fraction=kept_fraction,
+        mean_coverage=mean_coverage,
         weight_amplitude=args.weight_amplitude, pair_rule=args.pair_rule, assigned=assigned, terms=args.terms,
         comm=comm, log=log, log_interval=args.log_interval, three_forest=three_forest,
         four_forest=four_forest)
@@ -316,6 +327,13 @@ def compute(args, comm):
             {"name": "MASKFRAC", "value": diag["mean_masked_fraction"],
              "comment": "Mean masked fraction"},
         ]
+        if diag["coverage_summary"] is not None:
+            header += [
+                {"name": "COVMW1", "value": diag["coverage_summary"][0],
+                 "comment": "Mean coverage <mw1 / mw>"},
+                {"name": "COVQEXC", "value": diag["coverage_summary"][1],
+                 "comment": "Quadratic excess <M_C[i,i]> / <mw1_C^2>"},
+            ]
         if args.xi2d is not None and {3, 4} & set(args.nforest):
             header += [
                 {"name": "XIFILE", "value": args.xi2d.name, "comment": "Measured ξ"},

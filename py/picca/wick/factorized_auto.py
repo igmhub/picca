@@ -279,6 +279,127 @@ class WeightModel:
         return float(np.sqrt(num / den))
 
 
+class CoverageShapes:
+    """Mean weights and pair moments of every forest class on the full grid.
+
+    For each class C, every member is padded to the full common grid with zero weights: its
+    masked pixels, the pixels removed from the delta file with zero weight and the pixels
+    beyond its first and last pixel. Over the members of the class:
+
+    - estimator weights: mw1_C(λ) = Σ_{f∈C} w_f(λ) / Σ_{f∈C} a_f, the mean of u = w / a_f
+      weighted by a_f. Then Σ_{f∈C} a_f mw1_C(λ) = Σ_{f∈C} w_f(λ) at every pixel: the
+      estimator weights summed over the pairs of any two classes are exact at every
+      separation (up to the pairs of a forest with itself);
+    - numerators: M_C[i, k] = Σ_{f∈C} w_f(i) w_f(k) / Σ_{f∈C} a_f², the mean of u_i u_k
+      weighted by a_f². The leading-term numerators depend on the weights of each forest
+      only through w_i w_k S_f[i, k]; with M_C in place of w_i w_k they are exact for the
+      second moments of the class at every separation: masks (1 - p for pixels in one
+      mask, (1 - p)² far apart), forest ends (M_C = 0 for pixel pairs that no member
+      contains) and the spread of the weight shapes.
+
+    The representative forest of C covers the grid pixels where a member has data
+    (mw1_C > 0). Weighting the means by a_f and a_f² (the weights of the forests in the
+    estimator weights and the numerators) matters: unweighted means overweight the faint
+    forests, whose weight shapes are the most extreme.
+
+    Parameters
+    ----------
+    forests : sequence of Forest
+    grid : PixelGrid
+    weight_model : WeightModel
+        Provides the amplitudes a_f and the present-pixel mean mw (for the summary).
+    labels : ndarray of int
+        Class of every forest.
+    n_class : int
+    comm : mpi4py communicator, optional
+        The forests are accumulated in shares over the ranks and summed.
+    """
+
+    def __init__(self, forests, grid, weight_model, labels, n_class, comm=None):
+        self.grid = grid
+        rank, size = (0, 1) if comm is None else (comm.rank, comm.size)
+        amplitudes = np.asarray(weight_model.amplitudes, dtype=float)
+        labels = np.asarray(labels, dtype=int)
+        n_forest = len(forests)
+        first = np.full(n_forest, -1)
+        last = np.full(n_forest, -1)
+        for i, forest in enumerate(forests):
+            index = grid.index(forest.log_lambda[forest.weight > 0])
+            if len(index) and amplitudes[i] > 0:
+                first[i], last[i] = index.min(), index.max()
+        used = first >= 0
+        n_grid = int(last.max()) + 1
+        # span of every class on the grid, to store its moment matrix compactly
+        self.span_first = np.zeros(n_class, dtype=int)
+        span_last = np.zeros(n_class, dtype=int)
+        for label in range(n_class):
+            members = used & (labels == label)
+            if members.any():
+                self.span_first[label] = first[members].min()
+                span_last[label] = last[members].max()
+        sum1 = np.zeros((n_class, n_grid))
+        norm1 = np.zeros(n_class)
+        norm2 = np.zeros(n_class)
+        moments = [np.zeros((span_last[c] - self.span_first[c] + 1,) * 2)
+                   for c in range(n_class)]
+        for i in np.flatnonzero(used)[rank::size]:
+            forest, label = forests[i], labels[i]
+            mask = forest.weight > 0
+            index = grid.index(forest.log_lambda[mask])
+            weight = forest.weight[mask]
+            dense = np.zeros(last[i] - first[i] + 1)
+            counts = np.zeros(len(dense))
+            np.add.at(dense, index - first[i], weight)
+            np.add.at(counts, index - first[i], 1.0)
+            # several pixels of the forest on one grid pixel: their mean
+            dense[counts > 1] /= counts[counts > 1]
+            sum1[label, first[i]:last[i] + 1] += dense
+            offset = first[i] - self.span_first[label]
+            moments[label][offset:offset + len(dense), offset:offset + len(dense)] += (
+                np.outer(dense, dense))
+            norm1[label] += amplitudes[i]
+            norm2[label] += amplitudes[i] ** 2
+        if comm is not None:
+            from mpi4py import MPI
+
+            for array in [sum1, norm1, norm2] + moments:
+                comm.Allreduce(MPI.IN_PLACE, array, op=MPI.SUM)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            self.mean_linear = np.where(norm1[:, None] > 0, sum1 / norm1[:, None], 0.0)
+        self.moments = [m / norm2[c] if norm2[c] > 0 else m for c, m in enumerate(moments)]
+        self.norm1 = norm1
+        self.norm2 = norm2
+        self._present_mean = weight_model
+
+    def pixels(self, label):
+        """Grid indices of the representative pixels of a class (mw1_C > 0) (ndarray)."""
+        return np.flatnonzero(self.mean_linear[label] > 0)
+
+    def linear(self, label, index):
+        """mw1_C at grid indices (ndarray)."""
+        return self.mean_linear[label, index]
+
+    def moment(self, label, index):
+        """M_C[i, k] for the grid indices i, k in ``index`` (ndarray, shape (n, n))."""
+        local = np.asarray(index) - self.span_first[label]
+        return self.moments[label][np.ix_(local, local)]
+
+    def summary(self):
+        """<mw1_C / mw> over the representative pixels weighted by Σ a_f, and the quadratic
+        excess Σ a_f² M_C[i, i] / Σ a_f² mw1_C(i)² (tuple of float)."""
+        index = np.arange(self.mean_linear.shape[1])
+        log_lambda = self.grid.log_lambda(self.grid.origin + self.grid.step * index)
+        present = self._present_mean.shape(log_lambda)
+        num1 = den1 = num2 = den2 = 0.0
+        for label in range(len(self.norm1)):
+            pix = self.pixels(label)
+            num1 += self.norm1[label] * self.mean_linear[label, pix].sum()
+            den1 += self.norm1[label] * present[pix].sum()
+            num2 += self.norm2[label] * np.trace(self.moment(label, pix))
+            den2 += self.norm2[label] * (self.mean_linear[label, pix] ** 2).sum()
+        return float(num1 / den1), float(num2 / den2)
+
+
 # --------------------------------------------------------------------------------------
 # Forest classes
 # --------------------------------------------------------------------------------------
@@ -395,6 +516,8 @@ class ForestClasses:
         keys = np.stack([first_bin, last_bin, mask_class, orders], axis=1)
         unique, self.labels = np.unique(keys, axis=0, return_inverse=True)
         self.labels = self.labels.ravel()
+        self.first = first
+        self.last = last
         self.classes = []
         for c in range(len(unique)):
             members = self.labels == c
@@ -446,9 +569,16 @@ class RepresentativeForests:
         Rest-frame wavelength of the absorber, Angstrom.
     reproject : bool
         Reproject the Xi1D blocks with the representative weights (as ``--reproject``).
+    coverage : CoverageShapes, optional
+        Mean-coverage model: the representative pixels and estimator weights are those of
+        the class mean mw1_C (also used to reproject S) instead of ``classes.pixels`` and
+        ``weights.shape``; the S block is multiplied element-wise by the pair moments M_C
+        and the numerator weights are 1. The Xi1D correlation is set to 0 at lags without
+        measured pairs (longer than any forest; M_C = 0 there).
     """
 
-    def __init__(self, classes, weights, xi1d, distances, lambda_abs, reproject):
+    def __init__(self, classes, weights, xi1d, distances, lambda_abs, reproject,
+                 coverage=None):
         from .xi1d_covariance import Xi1DCovariance
 
         self.classes = classes
@@ -456,39 +586,68 @@ class RepresentativeForests:
         self.distances = distances
         self.lambda_abs = lambda_abs
         self.reproject = reproject
+        self.coverage = coverage
         self._xi1d = xi1d
         self._xi1d_class = Xi1DCovariance
         self._geometry = {}
+        self._numerator = {}
+        self._grid_index = {}
         self._blocks = {}
 
     def forest(self, label, ra=0.0, dec=0.0):
         """Representative Forest of a class at (ra, dec), amplitude 1."""
         if label not in self._geometry:
             grid = self.classes.grid
-            index = self.classes.pixels(label)
+            if self.coverage is None:
+                index = self.classes.pixels(label)
+            else:
+                index = self.coverage.pixels(label)
             log_lambda = grid.log_lambda(grid.origin + grid.step * index)
-            log_lambda = log_lambda[_supported(self._xi1d, log_lambda)]
+            supported = _supported(self._xi1d, log_lambda)
+            index, log_lambda = index[supported], log_lambda[supported]
             if len(log_lambda) < 2:
                 raise ValueError(f"Class {label} has fewer than two supported pixels")
             z = 10**log_lambda / self.lambda_abs - 1
             distance, transverse = self.distances(z)
+            if self.coverage is None:
+                weight = self.weights.shape(log_lambda)
+                self._numerator[label] = weight
+            else:
+                weight = self.coverage.linear(label, index)
+                self._numerator[label] = np.ones(len(index))
+                self._grid_index[label] = index
             self._geometry[label] = (np.asarray(distance, float), np.asarray(transverse, float),
-                                     self.weights.shape(log_lambda), log_lambda)
+                                     weight, log_lambda)
         distance, transverse, weight, log_lambda = self._geometry[label]
         return Forest(-1 - label, ra, dec, distance, transverse, weight, log_lambda)
+
+    def numerator_weight(self, label):
+        """Numerator weights of the representative forest of a class (ndarray)."""
+        self.forest(label)
+        return self._numerator[label]
 
     def block(self, label):
         """S block of the representative forest of a class (ndarray)."""
         if label not in self._blocks:
             forest = self.forest(label)
             xi = self._xi1d
+            correlation, correlation_pairs = xi.correlation, xi.correlation_pairs
+            if self.coverage is not None:
+                # lags longer than any forest (pairs of the class union never in one
+                # forest, M_C = 0): correlation 0
+                unmeasured = ~(np.asarray(correlation_pairs) > 0)
+                correlation = np.where(unmeasured, 0.0, correlation)
+                correlation_pairs = np.where(unmeasured, 1.0, correlation_pairs)
             provider = self._xi1d_class(
-                [forest], xi.log_lambda_min, xi.delta_log_lambda, xi.variance, xi.correlation,
-                xi.variance_pairs, xi.correlation_pairs, input_projected=xi.input_projected,
+                [forest], xi.log_lambda_min, xi.delta_log_lambda, xi.variance, correlation,
+                xi.variance_pairs, correlation_pairs, input_projected=xi.input_projected,
                 reproject=self.reproject,
                 projection_orders=[self.classes.classes[label].order] if self.reproject else None,
                 cache_size=0)
-            self._blocks[label] = provider(0, 0)
+            block = provider(0, 0)
+            if self.coverage is not None:
+                block = block * self.coverage.moment(label, self._grid_index[label])
+            self._blocks[label] = block
         return self._blocks[label]
 
 
@@ -592,7 +751,8 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
                                lambda_class_step=60.0, z_class_step=0.1,
                                mask_fraction_edges=None,
                                common_mask_threshold=0.5, kept_fraction=True,
-                               weight_amplitude="linear", pair_rule="picca_ra",
+                               weight_amplitude="linear", mean_coverage=False,
+                               pair_rule="picca_ra",
                                assigned=None, terms=AUTO_TERMS, comm=None, log=None,
                                log_interval=60.0, three_forest=None, four_forest=None):
     """Factorized leading auto Wick terms (see the module docstring).
@@ -633,6 +793,13 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
     weight_amplitude : {"linear", "least-squares"}, default="linear"
         Per-forest amplitude a_f of the weight model, see :class:`WeightModel`. Also used
         by the 3- and 4-forest terms.
+    mean_coverage : bool, default=False
+        Mean-coverage mask model (requires ``kept_fraction=False`` and no gap classes; no
+        common mask; not with TSX): the representative forest of each class has estimator
+        weights mw1_C(λ), the mean of w / a_f over the members of the class on the full
+        grid (missing pixels and pixels beyond the forest ends as zero weights), and in
+        the numerators the class pair moments M_C[i, k] of w / a_f in place of w_i w_k
+        (see :class:`CoverageShapes`). n1 = Σ a_f a_g and n2 = Σ a_f² a_g².
     pair_rule : {"picca_ra", "index"}
         Unique-pair rule, see :func:`picca.wick.leading_terms.auto_correlation.forest_partners`.
     assigned : ndarray of bool, optional
@@ -679,12 +846,25 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
 
     if kept_fraction and mask_fraction_edges is not None:
         raise ValueError("gap classes (mask_fraction_edges) require kept_fraction=False")
+    if mean_coverage:
+        if kept_fraction or mask_fraction_edges is not None:
+            raise ValueError("mean_coverage requires kept_fraction=False and no gap classes")
+        if "TSX" in terms:
+            raise ValueError("mean_coverage is not implemented for the 3-forest term TSX")
+        common_mask_threshold = None
     grid = PixelGrid.from_forests(forests)
     weight_model = WeightModel(forests, grid, weight_amplitude)
     classes = ForestClasses(forests, orders, grid, lambda_class_step, z_class_step,
                             mask_fraction_edges, common_mask_threshold)
-    representatives = RepresentativeForests(classes, weight_model, xi1d, distances,
-                                            lambda_abs, reproject)
+    coverage = None
+    if mean_coverage:
+        coverage = CoverageShapes(forests, grid, weight_model, classes.labels, classes.size,
+                                  comm=comm)
+        representatives = RepresentativeForests(classes, weight_model, xi1d, distances,
+                                                lambda_abs, reproject, coverage=coverage)
+    else:
+        representatives = RepresentativeForests(classes, weight_model, xi1d, distances,
+                                                lambda_abs, reproject)
     n_rep = np.array([len(representatives.forest(c).weight) for c in range(classes.size)],
                      dtype=float)
     first_factor = weight_model.amplitudes
@@ -702,6 +882,10 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
         f"mean masked fraction {classes.masked_fraction.mean():.3f}"
         + (f"; kept fraction mean {kept.mean():.3f}, 5-95% {np.percentile(kept, 5):.3f}-"
            f"{np.percentile(kept, 95):.3f}" if kept_fraction else ""))
+    if mean_coverage:
+        mean_coverage_ratio, quadratic_excess = coverage.summary()
+        say(f"mean coverage (class means, zero padded): <mw1_C / mw> {mean_coverage_ratio:.4f}, "
+            f"quadratic excess <M_C[i,i]> / <mw1_C²> {quadratic_excess:.4f}")
 
     if theta_grid is None:
         transverse_min = min(float(f.transverse_distance.min()) for f in forests)
@@ -754,7 +938,12 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
                 minlength=slice_weights.size).reshape(slice_weights.shape)
         if not selected:
             continue
-        active, kernel = pair_leading_terms(bins, pair_weights,
+        if mean_coverage:
+            numerator_weights = (representatives.numerator_weight(label_f[cell])[:, None]
+                                 * representatives.numerator_weight(label_g[cell])[None, :])
+        else:
+            numerator_weights = pair_weights
+        active, kernel = pair_leading_terms(bins, numerator_weights,
                                             representatives.block(label_f[cell]),
                                             representatives.block(label_g[cell]))
         block = np.ix_(active, active)
@@ -809,6 +998,8 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
         "common_mask_pixels": int(classes.common_mask.sum()),
         "kept_fraction": bool(kept_fraction),
         "weight_amplitude": weight_amplitude,
+        "mean_coverage": bool(mean_coverage),
+        "coverage_summary": coverage.summary() if mean_coverage else None,
         "mean_kept_fraction": float(kept.mean()),
     }
     return result

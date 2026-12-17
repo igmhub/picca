@@ -7,6 +7,7 @@ from numpy.testing import assert_allclose
 from picca.wick import Binning, Forest, SkyNeighbours, Xi1DCovariance
 from picca.wick.factorized_auto import (
     DEFAULT_MASK_FRACTION_EDGES,
+    CoverageShapes,
     ForestClasses,
     PixelGrid,
     ThetaGrid,
@@ -238,6 +239,110 @@ def test_kept_fraction_corrects_the_mask_level():
     total = exact["weights"].sum()
     assert abs(kept["weights"].sum() / total - 1) < 0.25 * abs(complete["weights"].sum() / total - 1)
     assert 0.9 < kept["diagnostics"]["mean_kept_fraction"] < 1.0
+
+
+def coverage_of(forests, lambda_class_step=10.0):
+    """Weight model, classes and class coverage shapes of a catalogue."""
+    grid = PixelGrid.from_forests(forests)
+    model = WeightModel(forests, grid)
+    classes = ForestClasses(forests, [1] * len(forests), grid,
+                            lambda_class_step=lambda_class_step, mask_fraction_edges=None,
+                            common_mask_threshold=None)
+    return model, classes, CoverageShapes(forests, grid, model, classes.labels, classes.size)
+
+
+def test_coverage_shapes():
+    """Missing pixels count as zeros: mw1 = (1 - p) mw; M = (1 - p) mw² within the mask,
+    (1 - p)-weighted products across it."""
+    forests = [make_forest(i, 0, 50, missing=(20, 21, 22) if i < 2 else ()) for i in range(8)]
+    model, classes, coverage = coverage_of(forests)
+    assert classes.size == 1
+    assert_allclose(model.amplitudes, [0.5, 1.5] * 4, rtol=1e-12)
+    index = coverage.pixels(0)
+    assert_allclose(index, np.arange(51))
+    s = shape(ORIGIN + STEP * index)
+    masked = np.isin(index, (20, 21, 22))
+    assert_allclose(coverage.linear(0, index), np.where(masked, 6 / 8, 1.0) * s, rtol=1e-10)
+    # amplitudes² of the two masked forests: 0.25 + 2.25 of 10
+    kept = np.where(masked, 1 - 2.5 / 10, 1.0)
+    expected = np.outer(s, s) * np.where(np.outer(masked, masked), 1 - 2.5 / 10,
+                                         np.minimum.outer(kept, kept))
+    assert_allclose(coverage.moment(0, index), expected, rtol=1e-10)
+
+
+def test_coverage_moments_of_forest_ends():
+    """Pixel pairs that no member contains have M_C = 0 although mw1_C > 0 at both."""
+    forests = [make_forest(i, 0, 30) for i in range(4)] + [make_forest(i, 20, 50)
+                                                           for i in range(4, 8)]
+    model, classes, coverage = coverage_of(forests, lambda_class_step=1000.0)
+    assert classes.size == 1
+    index = coverage.pixels(0)
+    assert_allclose(index, np.arange(51))
+    moment = coverage.moment(0, index)
+    assert coverage.linear(0, 0) > 0 and coverage.linear(0, 50) > 0
+    assert moment[0, 50] == 0 and moment[0, 30] > 0 and moment[20, 50] > 0
+
+
+def test_coverage_moments_reproduce_weight_products():
+    """Per class: Σ_f a_f mw1_C = Σ_f w_f and Σ_f a_f² M_C = Σ_f w_f ⊗ w_f (padded)."""
+    rng = np.random.default_rng(5)
+    forests = []
+    for i in range(12):
+        first = int(rng.integers(0, 20))
+        forest = make_forest(i, first, first + int(rng.integers(30, 45)),
+                             missing=tuple(rng.choice(np.arange(first, first + 30), 5)))
+        forest.weight[:] *= rng.uniform(0.2, 3.0) * (
+            1 + 0.3 * rng.uniform(-1, 1, len(forest.weight)))
+        forests.append(forest)
+    model, classes, coverage = coverage_of(forests, lambda_class_step=30.0)
+    grid = PixelGrid.from_forests(forests)
+    for label in range(classes.size):
+        members = np.flatnonzero(classes.labels == label)
+        index = coverage.pixels(label)
+        dense = np.zeros((len(members), index.max() + 1))
+        for row, f in enumerate(members):
+            dense[row, grid.index(forests[f].log_lambda)] = forests[f].weight
+        dense = dense[:, index]
+        a = model.amplitudes[members]
+        assert_allclose(a.sum() * coverage.linear(label, index), dense.sum(0), rtol=1e-10)
+        assert_allclose((a**2).sum() * coverage.moment(label, index), dense.T @ dense,
+                        rtol=1e-10, atol=1e-14)
+    assert coverage.summary()[1] > 1.0
+
+
+def test_mean_coverage_without_masks_is_unchanged():
+    """Complete, exactly factorized forests: mw1 = mw2 = mw, same result as complete lines."""
+    forests = [make_forest(i, *((0, 50) if i < 4 else (20, 70))) for i in range(8)]
+    reference = run(forests, kept_fraction=False)
+    result = run(forests, kept_fraction=False, mean_coverage=True)
+    assert result["diagnostics"]["mean_coverage"]
+    assert_allclose(result["diagnostics"]["coverage_summary"], [1.0, 1.0], rtol=1e-10)
+    assert_allclose(result["weights"], reference["weights"], rtol=1e-10)
+    assert_allclose(result["covariance"], reference["covariance"], rtol=1e-8, equal_nan=True)
+
+
+def test_mean_coverage_with_masks():
+    """Masked forests: the weights are lowered by the coverage, the numerators less."""
+    forests = catalogue()  # two forests with a central gap of 8 pixels
+    complete = run(forests, kept_fraction=False, common_mask_threshold=None)
+    result = run(forests, kept_fraction=False, mean_coverage=True)
+    coverage, excess = result["diagnostics"]["coverage_summary"]
+    assert 0.9 < coverage < 1.0 and excess > 1.0
+    assert result["weights"].sum() < complete["weights"].sum()
+    exact = auto_covariance_leading(forests, xi1d_table(forests),
+                                    Binning(np.arange(0, 61, 6.0), np.arange(0, 41, 8.0)))
+    total = exact["weights"].sum()
+    assert (abs(result["weights"].sum() / total - 1)
+            < 0.25 * abs(complete["weights"].sum() / total - 1))
+
+
+def test_mean_coverage_options():
+    """mean_coverage excludes the kept fractions, the gap classes and TSX."""
+    with pytest.raises(ValueError, match="mean_coverage requires"):
+        run(catalogue(), mean_coverage=True)  # kept_fraction defaults to True
+    with pytest.raises(ValueError, match="not implemented for the 3-forest"):
+        run(catalogue(), kept_fraction=False, mean_coverage=True, terms=["T1", "TSX"],
+            three_forest={"xi": None})
 
 
 def test_gap_classes_require_kept_fraction_off():
