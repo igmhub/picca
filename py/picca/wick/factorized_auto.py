@@ -795,7 +795,8 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
         by the 3- and 4-forest terms.
     mean_coverage : bool, default=False
         Mean-coverage mask model (requires ``kept_fraction=False`` and no gap classes; no
-        common mask; not with TSX): the representative forest of each class has estimator
+        common mask; TSX keeps the kept-fraction model with ``common_mask_threshold``):
+        the representative forest of each class has estimator
         weights mw1_C(λ), the mean of w / a_f over the members of the class on the full
         grid (missing pixels and pixels beyond the forest ends as zero weights), and in
         the numerators the class pair moments M_C[i, k] of w / a_f in place of w_i w_k
@@ -849,8 +850,10 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
     if mean_coverage:
         if kept_fraction or mask_fraction_edges is not None:
             raise ValueError("mean_coverage requires kept_fraction=False and no gap classes")
-        if "TSX" in terms:
-            raise ValueError("mean_coverage is not implemented for the 3-forest term TSX")
+    # the 3-forest term TSX keeps the kept-fraction model with the common mask
+    three_kept_fraction = kept_fraction or mean_coverage
+    three_threshold = common_mask_threshold
+    if mean_coverage:
         common_mask_threshold = None
     grid = PixelGrid.from_forests(forests)
     weight_model = WeightModel(forests, grid, weight_amplitude)
@@ -970,7 +973,7 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
             forests, orders, xi1d, xi, binning, distances, lambda_abs,
             neighbours=neighbours, grid=grid, weight_model=weight_model,
             reproject=reproject, lambda_class_step=lambda_class_step,
-            common_mask_threshold=common_mask_threshold, kept_fraction=kept_fraction,
+            common_mask_threshold=three_threshold, kept_fraction=three_kept_fraction,
             assigned=assigned, comm=comm, log=log, log_interval=log_interval, **options)
     four_diagnostics = None
     if with_four:

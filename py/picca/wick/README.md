@@ -185,7 +185,8 @@ of this package.
    The representative first and last pixels are the means of the class members, on the
    common pixel grid. Forests without `z_qso` are classed by first and last wavelength
    (`--lambda-class-step`, default 60 Å). The S blocks are the Xi1D blocks of the
-   representative forests, reprojected with `--reproject`.
+   representative forests, as measured on projected deltas (default), or reprojected with
+   the representative's projection (`--reproject`).
 3. **Angles.** Each pair is moved to the centre of its θ bin. The grid is hybrid: steps of
    0.0025° up to 0.1° (`--theta-fine-step`, `--theta-fine-max`), 0.01° beyond
    (`--theta-step`). The fine steps matter only for the smallest transverse bin.
@@ -207,11 +208,11 @@ from all representative forests. `--mask-model` selects how the other masks are 
 
 | Model | Options | Representative forests | Classes |
 |---|---|---|---|
-| kept fraction (default) | `--mask-model kept-fraction` | complete; each pair weighted by r_f r_g, r_f = n_f / n_rep | z_qso |
+| kept fraction | `--mask-model kept-fraction` | complete; each pair weighted by r_f r_g, r_f = n_f / n_rep | z_qso |
 | gap classes | `--mask-model gaps` | one central gap of the class-mean masked fraction (`--mask-fraction-edges`) | z_qso × masked fraction |
 | single gap | `--mask-model gaps --mask-fraction-edges 0 1` | one central gap of the mean masked fraction | z_qso |
 | common mask only | `--mask-model common-only` | complete | z_qso |
-| mean coverage | `--mask-model mean-coverage` | all pixels of the class members, no common mask; estimator weights mw1_C(λ) and pair moments M_C[i, k] in the numerators, class means with zeros for missing pixels | z_qso |
+| mean coverage (default) | `--mask-model mean-coverage` | all pixels of the class members, no common mask; estimator weights mw1_C(λ) and pair moments M_C[i, k] in the numerators, class means with zeros for missing pixels | z_qso |
 
 To first order the leading terms and the weights scale as the number of pixel pairs
 n_f n_g, so the kept fraction enters as one more per-forest factor:
@@ -238,9 +239,13 @@ member has data.
 
 Means weighted by a_f and a_f² matter: unweighted means overweight the faint forests,
 whose weight shapes are the most extreme (pixel 800: level 1.44). Remaining
-approximations: the continuum projection of the representative (over the class union)
-instead of each forest's, the classes and the θ grid. The header records <mw1_C / mw>
-(`COVMW1`) and <M_C[i, i]> / <mw1_C²> (`COVQEXC`).
+approximations: the classes and the θ grid, and with `--reproject` the continuum projection
+of the representative (over the class union) instead of each forest's. This is why the
+default is no reprojection: the representative spans the union of its members, longer than
+any of them, and its projection leaves part of each forest's mean δ (pixel 800 with
+`--reproject`: 50–60 generalized eigenvalues of 1.2–1.8, constant along r∥). The 3-forest
+term TSX keeps the kept-fraction model (header `TSXMASK`). The header records
+<mw1_C / mw> (`COVMW1`) and <M_C[i, i]> / <mw1_C²> (`COVQEXC`).
 
 ### Validation
 
@@ -257,6 +262,22 @@ Mask models, with z_qso classes of 0.05:
 | single gap | 48 | 155,192 | 0.928 | 1.037 | 0.975–1.014 | 0.91–1.07 |
 
 In all models the rms difference of the correlation coefficients is ≤ 0.001.
+
+Mean coverage and reprojection (linear amplitudes, z_qso classes of 0.1), each against the
+exact terms with the same Xi1D treatment:
+
+| Model | Xi1D blocks | Level | Weights WE | First r⊥ / r∥ bin | Gen. eigenvalues, min / 1–99% / max | rms Δρ |
+|---|---|---|---|---|---|---|
+| kept fraction | `--reproject` | 0.977 | 0.995 | 1.00 / 0.94 | 0.90 / 0.92–1.10 / 1.13 | 0.0009 |
+| mean coverage | `--reproject` | 0.997 | 1.012 | 0.95 / 0.97 | 0.92 / 0.94–1.54 / 1.77 | 0.0012 |
+| kept fraction | as measured | 0.965 | 0.995 | 1.01 / 0.93 | 0.57 / 0.86–1.05 / 1.18 | 0.0006 |
+| **mean coverage (default)** | as measured | 0.970 | 1.012 | 0.96 / 0.96 | 0.80 / 0.95–1.04 / 1.06 | 0.0001 |
+
+WE is 1.2% high for mean coverage on a single pixel only: its forests cover 92.6% of the
+grid, against 93.5% for the class means of the whole region (the class means are exact for
+the full survey); WE enters the covariance squared, so about 2.4% of the level. The exact
+terms themselves change with the reprojection: without it, the level is 1.034 and some
+modes (each forest's mean δ) up to 1.97 times higher.
 The tables of this section use the earlier least-squares amplitude a_f = Σ w mw / Σ mw²;
 the linear amplitude adds 2.6% to the level (next table).
 
@@ -303,7 +324,7 @@ with gap classes, against 16 rank-hours for the exact terms. For the full survey
 the default classes, 4 × 10⁵ with z_qso classes of 0.05 and about 10⁷ with gap classes.
 
 ```bash
-srun -n 128 -c 2 picca_wick_factorized.py --in-dir deltas/ --xi1d xi1d.fits.gz --reproject \
+srun -n 128 -c 2 picca_wick_factorized.py --in-dir deltas/ --xi1d xi1d.fits.gz \
     --rebin-factor 3 --rp-max 200 --rt-max 200 --np 50 --nt 50 --nforest 2 \
     --out wick_cf_factorized.fits
 ```

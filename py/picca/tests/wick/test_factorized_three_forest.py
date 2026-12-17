@@ -243,3 +243,25 @@ def test_driver_adds_the_three_forest_term():
     with pytest.raises(ValueError):
         factorized_auto_covariance(forests, orders, xi1d_table(), binning, distances, LYA,
                                    neighbours=neighbours, terms=("TSX",))
+
+
+def test_three_forest_term_with_mean_coverage():
+    """With the mean-coverage 2-forest model, TSX keeps the kept-fraction model: same
+    numerator, normalized by the mean-coverage estimator weights."""
+    from picca.wick.factorized_auto import factorized_auto_covariance
+
+    forests = lattice(4)
+    orders = [1] * len(forests)
+    binning = Binning(np.linspace(0, 60, 16), np.linspace(0, 40, 11), folded=True)
+    neighbours = SkyNeighbours(forests, 40.0)
+    theta = centred_grid(forests)
+    options = {"xi": toy_xi(3.8), "theta_grid": theta, "ring_step": 0.5}
+    results = [factorized_auto_covariance(forests, orders, xi1d_table(), binning, distances,
+                                          LYA, neighbours=neighbours, theta_grid=theta,
+                                          terms=("T1", "TSX"), three_forest=options,
+                                          kept_fraction=not mc, mean_coverage=mc)
+               for mc in (False, True)]
+    valid = np.outer(results[0]["valid_bins"], results[0]["valid_bins"])
+    numerators = [r["terms"]["TSX"] * np.outer(r["weights"], r["weights"]) for r in results]
+    assert np.any(numerators[0][valid] != 0)
+    assert_allclose(numerators[1][valid], numerators[0][valid], rtol=1e-10, atol=1e-300)

@@ -337,12 +337,21 @@ def test_mean_coverage_with_masks():
 
 
 def test_mean_coverage_options():
-    """mean_coverage excludes the kept fractions, the gap classes and TSX."""
+    """mean_coverage excludes the kept fractions and the gap classes."""
     with pytest.raises(ValueError, match="mean_coverage requires"):
         run(catalogue(), mean_coverage=True)  # kept_fraction defaults to True
-    with pytest.raises(ValueError, match="not implemented for the 3-forest"):
-        run(catalogue(), kept_fraction=False, mean_coverage=True, terms=["T1", "TSX"],
-            three_forest={"xi": None})
+
+
+def test_cli_defaults():
+    """CLI defaults: mean coverage, no reprojection, linear amplitudes, all terms."""
+    from picca.wick.run_factorized import parse_arguments
+
+    args = parse_arguments(["--out", "x.fits", "--in-dir", "d", "--xi1d", "x1.fits",
+                            "--xi2d", "x2.fits"])
+    assert args.mask_model == "mean-coverage"
+    assert not args.reproject
+    assert args.weight_amplitude == "linear"
+    assert args.terms == ["T1", "T2", "T3", "TSX", "TXX"]
 
 
 def test_gap_classes_require_kept_fraction_off():

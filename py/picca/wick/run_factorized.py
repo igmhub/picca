@@ -56,7 +56,9 @@ def parse_arguments(cmdargs=None):
     parser.add_argument("--xi1d", type=Path, required=True,
                         help="picca_cf1d output with the same deltas and rebin factor")
     parser.add_argument("--reproject", action="store_true",
-                        help="Reproject the representative Xi1D blocks (recommended)")
+                        help="Reproject the representative Xi1D blocks with their own "
+                             "continuum projection (default: no reprojection, the Xi1D table "
+                             "is measured on projected deltas)")
 
     parser.add_argument("--rp-min", type=float, default=0.0, help="Min r-parallel [h^-1 Mpc]")
     parser.add_argument("--rp-max", type=float, default=200.0, help="Max r-parallel [h^-1 Mpc]")
@@ -103,13 +105,15 @@ def parse_arguments(cmdargs=None):
                             "first and last wavelength)")
     group.add_argument("--mask-model",
                        choices=("kept-fraction", "gaps", "common-only", "mean-coverage"),
-                       default="kept-fraction",
-                       help="Masks beyond the common mask: per-forest kept-pixel fractions on "
-                            "complete representative forests (default), central gaps per "
-                            "masked-fraction class (see --mask-fraction-edges), or ignored; "
-                            "mean-coverage: no common mask, per-class mean weights (estimator "
-                            "weights) and pair moments (numerators) of w / a_f on the full "
-                            "grid, missing pixels as zero weights (2-forest terms only)")
+                       default="mean-coverage",
+                       help="2-forest terms. mean-coverage (default): no common mask, per-class "
+                            "mean weights (estimator weights) and pair moments (numerators) "
+                            "of w / a_f on the full grid, missing pixels as zero weights; "
+                            "kept-fraction: common mask and per-forest kept-pixel fractions on "
+                            "complete representative forests; gaps: central gaps per "
+                            "masked-fraction class (see --mask-fraction-edges); common-only: "
+                            "other masks ignored. With mean-coverage the 3-forest term TSX "
+                            "uses kept-fraction (common mask --common-mask-threshold)")
     group.add_argument("--mask-fraction-edges", type=float, nargs="+",
                        default=list(DEFAULT_MASK_FRACTION_EDGES),
                        help="Edges of the masked-fraction classes of --mask-model gaps "
@@ -169,9 +173,6 @@ def parse_arguments(cmdargs=None):
     if {3, 4} & set(args.nforest) and args.xi2d is None:
         raise ValueError("--nforest 3 and 4 need --xi2d (cf_exp.fits.gz); "
                          "use --nforest 2 for the 2-forest terms only")
-    if args.mask_model == "mean-coverage" and 3 in args.nforest:
-        raise ValueError("--mask-model mean-coverage is implemented for --nforest 2 (and 4) "
-                         "only")
     return args
 
 
@@ -230,9 +231,8 @@ def compute(args, comm):
     kept_fraction = args.mask_model == "kept-fraction"
     edges = args.mask_fraction_edges if args.mask_model == "gaps" else None
     threshold = None if args.no_common_mask else args.common_mask_threshold
+    # mean coverage: no common mask in the 2-forest terms (the threshold is used by TSX)
     mean_coverage = args.mask_model == "mean-coverage"
-    if mean_coverage:
-        threshold = None
 
     three_forest = None
     if "TSX" in args.terms:
@@ -312,6 +312,9 @@ def compute(args, comm):
             {"name": "MFEDGES", "value": "none" if edges is None else ",".join(map(str, edges)),
              "comment": "Masked-fraction class edges"},
             {"name": "MASKMOD", "value": args.mask_model, "comment": "Mask model"},
+            {"name": "TSXMASK",
+             "value": "kept-fraction" if args.mask_model == "mean-coverage" else args.mask_model,
+             "comment": "Mask model of the 3-forest term"},
             {"name": "KEPTFRAC", "value": kept_fraction,
              "comment": "Masks as per-forest kept fractions"},
             {"name": "WAMPL", "value": args.weight_amplitude,
