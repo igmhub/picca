@@ -112,6 +112,11 @@ def parse_arguments(cmdargs=None):
                             "('0 1': one mean gap per class)")
     group.add_argument("--common-mask-threshold", type=float, default=0.5,
                        help="Missing fraction above which a grid pixel is commonly masked")
+    group.add_argument("--weight-amplitude", choices=("linear", "least-squares"),
+                       default="linear",
+                       help="Per-forest amplitude a_f of the weights w ≈ a_f mw(λ): linear "
+                            "(Σw / Σmw, preserves the sum of the weights of every forest), "
+                            "or least squares (Σ w mw / Σ mw², the earlier default)")
     group.add_argument("--no-common-mask", action="store_true",
                        help="No common observed-frame mask")
     group = parser.add_argument_group("3-forest (S x ξ) and ξ x ξ terms")
@@ -251,7 +256,7 @@ def compute(args, comm):
         z_class_step=args.z_class_step if args.z_class_step > 0 else None,
         mask_fraction_edges=edges,
         common_mask_threshold=threshold, kept_fraction=kept_fraction,
-        pair_rule=args.pair_rule, assigned=assigned, terms=args.terms,
+        weight_amplitude=args.weight_amplitude, pair_rule=args.pair_rule, assigned=assigned, terms=args.terms,
         comm=comm, log=log, log_interval=args.log_interval, three_forest=three_forest,
         four_forest=four_forest)
 
@@ -298,6 +303,8 @@ def compute(args, comm):
             {"name": "MASKMOD", "value": args.mask_model, "comment": "Mask model"},
             {"name": "KEPTFRAC", "value": kept_fraction,
              "comment": "Masks as per-forest kept fractions"},
+            {"name": "WAMPL", "value": args.weight_amplitude,
+             "comment": "Per-forest weight amplitude a_f"},
             {"name": "CMTHRESH", "value": -1 if threshold is None else threshold,
              "comment": "Common-mask threshold (-1: none)"},
             {"name": "NCLASS", "value": diag["n_classes"], "comment": "Forest classes"},

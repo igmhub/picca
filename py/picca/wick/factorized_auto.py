@@ -214,16 +214,33 @@ class WeightModel:
 
     mw is the mean of the weights of all forest pixels in each common-grid pixel (the
     pixels of other grid phases are assigned to the nearest grid pixel), linearly
-    interpolated. a_f is the least-squares amplitude of w_i ≈ a_f mw(λ_i) over the
-    pixels of forest f with non-zero weight.
+    interpolated. a_f is the amplitude of w_i ≈ a_f mw(λ_i) over the pixels of forest f
+    with non-zero weight:
+
+    - ``"linear"`` (default): a_f = Σ w_i / Σ mw_i, which preserves the sum of the weights of every
+      forest, hence the estimator weights (linear in the weights of each forest) of
+      every forest pair to first order. The 2-forest numerator, quadratic in the weights
+      of each forest, is then underestimated only by the variation of w_i / mw_i within
+      the forest (Cauchy-Schwarz), instead of also by the least-squares bias of Σ w_i.
+    - ``"least-squares"``: a_f = Σ w_i mw_i / Σ mw_i² (the default before 2026-12-17).
+
+    On pixel 800 the linear amplitude raises the level of the factorized 2-forest terms
+    from 0.951 to 0.977 of the exact terms (z_qso classes 0.1; 0.959 to 0.985 with 0.05).
 
     Parameters
     ----------
     forests : sequence of Forest
     grid : PixelGrid
+    amplitude : {"linear", "least-squares"}, default="linear"
+        Definition of the per-forest amplitude a_f.
     """
 
-    def __init__(self, forests, grid):
+    AMPLITUDES = ("linear", "least-squares")
+
+    def __init__(self, forests, grid, amplitude="linear"):
+        if amplitude not in self.AMPLITUDES:
+            raise ValueError(f"amplitude must be one of {self.AMPLITUDES}, got {amplitude!r}")
+        self.amplitude = amplitude
         self.grid = grid
         index = np.concatenate([grid.index(f.log_lambda) for f in forests])
         weight = np.concatenate([f.weight for f in forests])
@@ -237,8 +254,13 @@ class WeightModel:
         for i, forest in enumerate(forests):
             mask = forest.weight > 0
             shape = self.shape(forest.log_lambda[mask])
-            norm = np.sum(shape**2)
-            self.amplitudes[i] = np.sum(forest.weight[mask] * shape) / norm if norm > 0 else 0.0
+            if amplitude == "linear":
+                norm = np.sum(shape)
+                numerator = np.sum(forest.weight[mask])
+            else:
+                norm = np.sum(shape**2)
+                numerator = np.sum(forest.weight[mask] * shape)
+            self.amplitudes[i] = numerator / norm if norm > 0 else 0.0
 
     def shape(self, log_lambda):
         """Common weight shape mw at log10 wavelengths (ndarray)."""
@@ -570,7 +592,7 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
                                lambda_class_step=60.0, z_class_step=0.1,
                                mask_fraction_edges=None,
                                common_mask_threshold=0.5, kept_fraction=True,
-                               pair_rule="picca_ra",
+                               weight_amplitude="linear", pair_rule="picca_ra",
                                assigned=None, terms=AUTO_TERMS, comm=None, log=None,
                                log_interval=60.0, three_forest=None, four_forest=None):
     """Factorized leading auto Wick terms (see the module docstring).
@@ -608,6 +630,9 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
         n2 = Σ a_f² a_g² r_f r_g. To first order the leading terms and the weights scale
         as the number of pixel pairs, n_f n_g, so this matches both whatever the
         correlation between masks and weight amplitudes; a single gap per class cannot.
+    weight_amplitude : {"linear", "least-squares"}, default="linear"
+        Per-forest amplitude a_f of the weight model, see :class:`WeightModel`. Also used
+        by the 3- and 4-forest terms.
     pair_rule : {"picca_ra", "index"}
         Unique-pair rule, see :func:`picca.wick.leading_terms.auto_correlation.forest_partners`.
     assigned : ndarray of bool, optional
@@ -655,7 +680,7 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
     if kept_fraction and mask_fraction_edges is not None:
         raise ValueError("gap classes (mask_fraction_edges) require kept_fraction=False")
     grid = PixelGrid.from_forests(forests)
-    weight_model = WeightModel(forests, grid)
+    weight_model = WeightModel(forests, grid, weight_amplitude)
     classes = ForestClasses(forests, orders, grid, lambda_class_step, z_class_step,
                             mask_fraction_edges, common_mask_threshold)
     representatives = RepresentativeForests(classes, weight_model, xi1d, distances,
@@ -783,6 +808,7 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
         "mean_masked_fraction": float(classes.masked_fraction.mean()),
         "common_mask_pixels": int(classes.common_mask.sum()),
         "kept_fraction": bool(kept_fraction),
+        "weight_amplitude": weight_amplitude,
         "mean_kept_fraction": float(kept.mean()),
     }
     return result

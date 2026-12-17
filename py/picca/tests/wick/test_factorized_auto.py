@@ -103,6 +103,26 @@ def test_weight_model_recovers_amplitudes():
     model = WeightModel(forests, grid)
     assert_allclose(model.amplitudes, [0.5, 1.5] * 4, rtol=1e-9)
     assert model.residual_rms(forests) < 1e-9
+    least = WeightModel(forests, grid, amplitude="least-squares")
+    assert_allclose(least.amplitudes, [0.5, 1.5] * 4, rtol=1e-9)
+
+
+def test_linear_amplitude_preserves_weight_sums():
+    """The linear amplitude keeps Σ w of every forest; least squares does not in general."""
+    forests = catalogue()
+    grid = PixelGrid.from_forests(forests)
+    rng = np.random.default_rng(3)
+    for forest in forests:  # distort the weight shape within each forest
+        forest.weight[:] = forest.weight * (1 + 0.3 * rng.uniform(-1, 1, len(forest.weight)))
+    linear = WeightModel(forests, grid)
+    least = WeightModel(forests, grid, amplitude="least-squares")
+    true = np.array([f.weight.sum() for f in forests])
+    model = [a * linear.shape(f.log_lambda).sum() for a, f in zip(linear.amplitudes, forests)]
+    assert_allclose(model, true, rtol=1e-12)
+    model = [a * least.shape(f.log_lambda).sum() for a, f in zip(least.amplitudes, forests)]
+    assert not np.allclose(model, true, rtol=1e-3)
+    with pytest.raises(ValueError):
+        WeightModel(forests, grid, amplitude="quadratic")
 
 
 def test_mask_models():

@@ -177,8 +177,9 @@ of this package.
 ### Approximations
 
 1. **Weights.** w_i ≈ a_f mw(λ_i): a weight shape mw(λ), common to all forests (the mean
-   weight of all forest pixels at each wavelength), times a per-forest amplitude a_f (least
-   squares).
+   weight of all forest pixels at each wavelength), times a per-forest amplitude
+   a_f = Σ w / Σ mw (`--weight-amplitude linear`, default), which keeps the sum of the
+   weights of every forest.
 2. **Forest classes.** Each forest is replaced by the representative forest of its class:
    z_qso bin (`--z-class-step`, default 0.1), mask class and continuum-projection order.
    The representative first and last pixels are the means of the class members, on the
@@ -233,6 +234,8 @@ Mask models, with z_qso classes of 0.05:
 | single gap | 48 | 155,192 | 0.928 | 1.037 | 0.975–1.014 | 0.91–1.07 |
 
 In all models the rms difference of the correlation coefficients is ≤ 0.001.
+The tables of this section use the earlier least-squares amplitude a_f = Σ w mw / Σ mw²;
+the linear amplitude adds 2.6% to the level (next table).
 
 Class width, kept fraction (`--z-class-step`; kernel time on 128 ranks):
 
@@ -245,10 +248,27 @@ Class width, kept fraction (`--z-class-step`; kernel time on 128 ranks):
 0.1 halves the kernel time for a 0.8% change of level; at 0.2 the level, the weights
 (5% at the 95th percentile) and the eigenvalue tails degrade.
 
-The remaining level offset, about −4% (−5% with the default classes), comes mostly from the weight model a_f mw(λ). Tests on
-20,000 sampled pairs of the same pixel show that the classes and the θ grid contribute
-< 1.5% to the level, and replacing the per-forest weights by mw(λ) alone (no a_f) halves
-the covariance.
+Weight amplitude (`--weight-amplitude`, kept fraction):
+
+| a_f | z_qso step | Level | Weights WE (5–95%) | Diagonal, 5–95% | Gen. eigenvalues, 1–99% |
+|---|---|---|---|---|---|
+| least squares | 0.1 | 0.951 | 1.007 (0.995–1.022) | 0.977–1.017 | 0.92–1.10 |
+| linear (default) | 0.1 | 0.977 | 0.995 (0.985–1.011) | 0.979–1.014 | 0.92–1.10 |
+| least squares | 0.05 | 0.959 | 1.004 (0.995–1.016) | 0.979–1.014 | 0.92–1.10 |
+| linear | 0.05 | 0.985 | 0.993 (0.985–1.004) | 0.980–1.012 | 0.92–1.10 |
+
+The covariance is quadratic in the weights of each forest (w_i w_k S_f[i,k]) and the
+estimator weights are linear in them. The least-squares a_f biases Σ w of a forest, which
+enters W_A twice; the linear a_f keeps it. The remaining level offset, −2.3% (−1.5% with
+classes of 0.05), is the variation of w / mw within the forests, which a common shape
+cannot follow (Cauchy-Schwarz): the weight shape depends on the signal-to-noise of the
+forest (steep for faint forests, whose weights follow the noise; flat for bright ones,
+limited by the LSS variance) and on the rest-frame wavelength (higher weights near Lyα).
+Tests on 20,000 sampled pairs of the same pixel show that the classes and the θ grid
+contribute < 1.5% to the level, and replacing the per-forest weights by mw(λ) alone
+(no a_f) halves the covariance. Averaging the masked pixels into mw as zero weights,
+instead of the kept fraction, would lower the level to about 0.85: a mask removes runs of
+pixels of one forest, so it enters the numerator as 1 − p, not (1 − p)².
 
 ### Cost
 
