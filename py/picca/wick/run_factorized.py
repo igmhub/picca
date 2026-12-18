@@ -112,8 +112,8 @@ def parse_arguments(cmdargs=None):
                             "kept-fraction: common mask and per-forest kept-pixel fractions on "
                             "complete representative forests; gaps: central gaps per "
                             "masked-fraction class (see --mask-fraction-edges); common-only: "
-                            "other masks ignored. With mean-coverage the 3-forest term TSX "
-                            "uses kept-fraction (common mask --common-mask-threshold)")
+                            "other masks ignored. The 3-forest term TSX uses the same model "
+                            "(gaps: kept-fraction off, no gap classes)")
     group.add_argument("--mask-fraction-edges", type=float, nargs="+",
                        default=list(DEFAULT_MASK_FRACTION_EDGES),
                        help="Edges of the masked-fraction classes of --mask-model gaps "
@@ -312,9 +312,6 @@ def compute(args, comm):
             {"name": "MFEDGES", "value": "none" if edges is None else ",".join(map(str, edges)),
              "comment": "Masked-fraction class edges"},
             {"name": "MASKMOD", "value": args.mask_model, "comment": "Mask model"},
-            {"name": "TSXMASK",
-             "value": "kept-fraction" if args.mask_model == "mean-coverage" else args.mask_model,
-             "comment": "Mask model of the 3-forest term"},
             {"name": "KEPTFRAC", "value": kept_fraction,
              "comment": "Masks as per-forest kept fractions"},
             {"name": "WAMPL", "value": args.weight_amplitude,

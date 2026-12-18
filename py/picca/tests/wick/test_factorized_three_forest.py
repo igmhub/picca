@@ -13,6 +13,7 @@ from picca.wick.factorized_auto import (
     WeightModel,
 )
 from picca.wick.factorized_three_forest import (
+    mean_line_weight,
     MeasuredXi,
     RingAverage,
     exact_three_forest_numerator,
@@ -246,8 +247,8 @@ def test_driver_adds_the_three_forest_term():
 
 
 def test_three_forest_term_with_mean_coverage():
-    """With the mean-coverage 2-forest model, TSX keeps the kept-fraction model: same
-    numerator, normalized by the mean-coverage estimator weights."""
+    """Identical complete forests with weights a_f mw: mean coverage and kept fraction
+    give the same TSX numerator."""
     from picca.wick.factorized_auto import factorized_auto_covariance
 
     forests = lattice(4)
@@ -261,7 +262,110 @@ def test_three_forest_term_with_mean_coverage():
                                           terms=("T1", "TSX"), three_forest=options,
                                           kept_fraction=not mc, mean_coverage=mc)
                for mc in (False, True)]
+    assert results[1]["diagnostics"]["three_forest"]["mean_coverage"]
     valid = np.outer(results[0]["valid_bins"], results[0]["valid_bins"])
     numerators = [r["terms"]["TSX"] * np.outer(r["weights"], r["weights"]) for r in results]
     assert np.any(numerators[0][valid] != 0)
-    assert_allclose(numerators[1][valid], numerators[0][valid], rtol=1e-10, atol=1e-300)
+    assert_allclose(numerators[1][valid], numerators[0][valid], rtol=1e-8,
+                    atol=1e-12 * np.abs(numerators[0][valid]).max())
+
+
+def masked_lattice(n_side, missing):
+    """lattice(n_side) without the grid pixels ``missing`` in every forest."""
+    forests = []
+    for forest in lattice(n_side):
+        keep = ~np.isin(np.arange(len(forest.weight)), missing)
+        forests.append(Forest(forest.targetid, forest.ra, forest.dec,
+                              forest.distance[keep], forest.transverse_distance[keep],
+                              forest.weight[keep], forest.log_lambda[keep],
+                              z_qso=forest.z_qso))
+    return forests
+
+
+@pytest.mark.parametrize("gamma", [0.0, 3.8])
+def test_mean_coverage_exact_with_common_masks(gamma):
+    """Identical masked forests, ξ(r∥) only, no reprojection: mean coverage is exact (the
+    kept fraction is not: it spreads the masks over the representative)."""
+    from picca.wick.xi1d_covariance import Xi1DCovariance
+
+    missing = (12, 13, 14, 30)
+    forests = masked_lattice(4, missing)
+    orders = [1] * len(forests)
+    binning = Binning(np.linspace(0, 60, 16), np.linspace(0, 40, 11), folded=True)
+    xi = toy_xi(gamma, transverse_dependence=False)
+    neighbours = SkyNeighbours(forests, 40.0)
+    table = xi1d_table()
+    blocks = Xi1DCovariance(forests, table.log_lambda_min, table.delta_log_lambda,
+                            table.variance, table.correlation, table.variance_pairs,
+                            table.correlation_pairs, input_projected=True, cache_size=64)
+    exact = exact_three_forest_numerator(forests, lambda i: blocks(i, i), xi, binning, LYA,
+                                         neighbours)
+    grid = PixelGrid.from_forests(forests)
+    numerators = {}
+    for mc in (False, True):
+        numerators[mc], diagnostics = factorized_three_forest_numerator(
+            forests, orders, table, xi, binning, distances, LYA, neighbours=neighbours,
+            grid=grid, weight_model=WeightModel(forests, grid), reproject=False,
+            theta_grid=centred_grid(forests), ring_step=0.5, common_mask_threshold=None,
+            kept_fraction=not mc, mean_coverage=mc)
+        assert diagnostics["n_classes"] == 1
+    # cos(s/2) of r∥ omitted, as test_exact_when_xi_has_no_transverse_dependence
+    assert_allclose(numerators[True], exact, rtol=0, atol=1e-6 * np.abs(exact).max())
+    assert np.abs(numerators[False] - exact).max() > 1e-3 * np.abs(exact).max()
+
+
+def test_mean_coverage_with_central_subset():
+    """Mean coverage with central forests restricted by ``assigned``, a z_qso class left
+    without central forests: exact for ξ(r∥) only (it raised before)."""
+    from picca.wick.xi1d_covariance import Xi1DCovariance
+
+    from dataclasses import replace
+
+    forests = masked_lattice(4, (12, 13, 14, 30))
+    forests[8:] = [replace(f, z_qso=3.05) for f in forests[8:]]  # second class, same pixels
+    assigned = np.zeros(len(forests), dtype=bool)
+    assigned[:8] = True
+    orders = [1] * len(forests)
+    binning = Binning(np.linspace(0, 60, 16), np.linspace(0, 40, 11), folded=True)
+    xi = toy_xi(3.8, transverse_dependence=False)
+    neighbours = SkyNeighbours(forests, 40.0)
+    table = xi1d_table()
+    blocks = Xi1DCovariance(forests, table.log_lambda_min, table.delta_log_lambda,
+                            table.variance, table.correlation, table.variance_pairs,
+                            table.correlation_pairs, input_projected=True, cache_size=64)
+    exact = exact_three_forest_numerator(forests, lambda i: blocks(i, i), xi, binning, LYA,
+                                         neighbours, centres=np.flatnonzero(assigned))
+    grid = PixelGrid.from_forests(forests)
+    numerator, diagnostics = factorized_three_forest_numerator(
+        forests, orders, table, xi, binning, distances, LYA, neighbours=neighbours,
+        grid=grid, weight_model=WeightModel(forests, grid), reproject=False,
+        theta_grid=centred_grid(forests), ring_step=0.5, common_mask_threshold=None,
+        kept_fraction=False, mean_coverage=True, assigned=assigned)
+    assert diagnostics["n_classes"] == 2
+    assert np.any(exact != 0)
+    assert_allclose(numerator, exact, rtol=0, atol=1e-6 * np.abs(exact).max())
+
+
+def test_mean_line_weight():
+    """Σ_a w_a / Σ_a a_a on the grid, missing pixels as zeros."""
+    forests = masked_lattice(2, (5, 6))
+    grid = PixelGrid.from_forests(forests)
+    amplitudes = WeightModel(forests, grid).amplitudes
+    n_grid = 41
+    line = mean_line_weight(forests, amplitudes, grid, n_grid)
+    total = np.zeros(n_grid)
+    for forest in forests:
+        total[grid.index(forest.log_lambda)] += forest.weight
+    assert_allclose(line, total / amplitudes.sum(), rtol=1e-12)
+    assert line[5] == 0 and line[6] == 0
+
+
+def test_mean_coverage_requires_kept_fraction_off():
+    forests = lattice(2)
+    grid = PixelGrid.from_forests(forests)
+    with pytest.raises(ValueError, match="kept_fraction"):
+        factorized_three_forest_numerator(
+            forests, [1] * 4, xi1d_table(), toy_xi(), Binning(np.linspace(0, 60, 16),
+                                                              np.linspace(0, 40, 11)),
+            distances, LYA, neighbours=SkyNeighbours(forests, 40.0), grid=grid,
+            weight_model=WeightModel(forests, grid), mean_coverage=True)

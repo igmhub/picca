@@ -244,7 +244,7 @@ of the representative (over the class union) instead of each forest's. This is w
 default is no reprojection: the representative spans the union of its members, longer than
 any of them, and its projection leaves part of each forest's mean δ (pixel 800 with
 `--reproject`: 50–60 generalized eigenvalues of 1.2–1.8, constant along r∥). The 3-forest
-term TSX keeps the kept-fraction model (header `TSXMASK`). The header records
+term TSX uses the same model (see below). The header records
 <mw1_C / mw> (`COVMW1`) and <M_C[i, i]> / <mw1_C²> (`COVQEXC`).
 
 ### Validation
@@ -370,6 +370,14 @@ Q_C(α,β) = Σ_{c∈C} a_c² r_c [h_c(α) h_c(β) − δ_αβ Σ_{a∈α} a_a²
 K_AB = Σ H^α_A[i,j] S̃_C[i,k] H^β_B[k,l] X_αβ[j,l], H^α_A[i,j] = 1_A(i,j;θ_α) mw_i mw_j q_j,
 once per cell (C, α ≤ β). The cos(s/2) factor of r∥ between the two neighbours is omitted
 (less than 5 × 10⁻⁴ for s < 3.5°).
+
+Mean coverage (`--mask-model mean-coverage`, default): the central forest enters only
+through w_i w_k S̃_c[i, k], as in the 2-forest terms. Its representative covers the union of
+its class with the pair moments M_C[i, k] = Σ_{c∈C} w_c(i) w_c(k) / Σ_{c∈C} a_c² in the S
+block (unit weights, r_c = 1), over the central forests counted (`--region-pixels`). The
+neighbours enter linearly: the mean line has weights Σ_a w_a(λ) / Σ_a a_a over all forests,
+zero for missing pixels, in place of mw(λ) q(λ). For identical forests with common masks and
+ξ(r∥) only, this is exact (without reprojection); the kept fraction is not.
 
 Tests: the kernel against a naive four-index sum; the factorization is exact (to the
 omitted cos(s/2)) for identical forests with θ at the bin centres and a ξ independent of

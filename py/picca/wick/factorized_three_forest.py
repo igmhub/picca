@@ -28,6 +28,15 @@ Factorization (see the README for the derivation and the validation):
 - ξ is the measured correlation (``cf_exp.fits.gz``) divided by (1 + Z)^γ per bin
   (default γ = 3.8), linearly interpolated, zero beyond the measured range.
 
+Mean coverage (``mean_coverage=True``, the default of ``picca_wick_factorized``): the
+central forest enters only through w_i w_k S̃_c[i, k], as in the 2-forest terms. Its
+representative covers the union of the class members (zero weights for missing pixels) with
+the class pair moments M_C[i, k] = Σ_{c∈C} w_c(i) w_c(k) / Σ_{c∈C} a_c² in place of
+w_i w_k (S block times M_C, unit pair weights, r_c = 1), the members being the central
+forests counted. The neighbours enter linearly: the mean line has weights
+Σ_a w_a(λ) / Σ_a a_a over all forests (zero weights for missing pixels), which keeps the
+neighbour weight sums.
+
 Then
 
     N_AB = Σ_C Σ_{α, β} Q_C(α, β) K_AB(C, α, β),
@@ -425,7 +434,7 @@ def three_forest_kernel(bins_a, weights_a, bins_b, weights_b, block, cross,
 # --------------------------------------------------------------------------------------
 # Neighbour moments and mean coverage
 # --------------------------------------------------------------------------------------
-def mean_coverage(forests, amplitudes, grid, n_grid):
+def coverage_fraction(forests, amplitudes, grid, n_grid):
     """Amplitude-weighted fraction q(λ) of forests with a valid pixel at each grid pixel.
 
     Parameters
@@ -445,6 +454,37 @@ def mean_coverage(forests, amplitudes, grid, n_grid):
     for amplitude, forest in zip(amplitudes, forests):
         index = np.unique(grid.index(forest.log_lambda[forest.weight > 0]))
         total[index[(index >= 0) & (index < n_grid)]] += amplitude
+    return total / np.sum(amplitudes)
+
+
+def mean_line_weight(forests, amplitudes, grid, n_grid):
+    """Mean neighbour weight Σ_a w_a(λ) / Σ_a a_a on the grid, missing pixels as zeros.
+
+    Parameters
+    ----------
+    forests : sequence of Forest
+    amplitudes : ndarray of float
+        Weight amplitudes a_f.
+    grid : PixelGrid
+    n_grid : int
+        Number of grid pixels.
+
+    Returns
+    -------
+    ndarray, shape (n_grid,)
+    """
+    total = np.zeros(n_grid)
+    for forest in forests:
+        mask = forest.weight > 0
+        index = grid.index(forest.log_lambda[mask])
+        weight = forest.weight[mask]
+        dense = np.zeros(n_grid)
+        counts = np.zeros(n_grid)
+        keep = (index >= 0) & (index < n_grid)
+        np.add.at(dense, index[keep], weight[keep])
+        np.add.at(counts, index[keep], 1.0)
+        # several pixels of the forest on one grid pixel: their mean
+        total += np.divide(dense, counts, out=np.zeros(n_grid), where=counts > 0)
     return total / np.sum(amplitudes)
 
 
@@ -527,7 +567,8 @@ def factorized_three_forest_numerator(forests, orders, xi1d, xi, binning, distan
                                       lambda_abs, *, neighbours, grid, weight_model,
                                       reproject=True, z_class_step=0.2, theta_grid=None,
                                       lambda_class_step=60.0, common_mask_threshold=0.5,
-                                      kept_fraction=True, assigned=None, ring_step=1.0,
+                                      kept_fraction=True, mean_coverage=False,
+                                      assigned=None, ring_step=1.0,
                                       phi_resolution=0.5, comm=None, log=None,
                                       log_interval=60.0, part=None):
     """Rank-local numerator of the factorized 3-forest term (see the module docstring).
@@ -547,6 +588,9 @@ def factorized_three_forest_numerator(forests, orders, xi1d, xi, binning, distan
         Neighbour angles; default hybrid 0.0025 deg up to 0.1 deg, then 0.02 deg.
     lambda_class_step, common_mask_threshold, kept_fraction
         Central-forest classes, as the leading terms (no gap classes).
+    mean_coverage : bool, default=False
+        Mean-coverage model (see the module docstring; requires ``kept_fraction=False``, no
+        common mask).
     assigned : ndarray of bool, optional
         Central forests counted; default all.
     ring_step, phi_resolution : float
@@ -563,7 +607,8 @@ def factorized_three_forest_numerator(forests, orders, xi1d, xi, binning, distan
         Rank-local; sum over ranks and divide by W_A W_B.
     diagnostics : dict
     """
-    from .factorized_auto import ForestClasses, RepresentativeForests, ThetaGrid
+    from .factorized_auto import (CoverageShapes, ForestClasses, RepresentativeForests,
+                                  ThetaGrid)
     from .mpi_utils import longest_processing_time
 
     rank, size = (0, 1) if comm is None else (comm.rank, comm.size)
@@ -572,11 +617,22 @@ def factorized_three_forest_numerator(forests, orders, xi1d, xi, binning, distan
         if log is not None and rank == 0:
             log(message)
 
+    if mean_coverage:
+        if kept_fraction:
+            raise ValueError("mean_coverage requires kept_fraction=False")
+        common_mask_threshold = None
     classes = ForestClasses(forests, orders, grid, lambda_class_step, z_class_step, None,
                             common_mask_threshold)
+    coverage_shapes = None
+    if mean_coverage:
+        coverage_shapes = CoverageShapes(forests, grid, weight_model, classes.labels,
+                                         classes.size, comm=comm, members=assigned)
     representatives = RepresentativeForests(classes, weight_model, xi1d, distances,
-                                            lambda_abs, reproject)
-    n_rep = np.array([len(representatives.forest(c).weight) for c in range(classes.size)],
+                                            lambda_abs, reproject, coverage=coverage_shapes)
+    # With mean coverage a class without counted central forests has no representative (and
+    # no neighbour moments, hence no cell)
+    n_rep = np.array([0 if coverage_shapes is not None and coverage_shapes.pixels(c).size == 0
+                      else len(representatives.forest(c).weight) for c in range(classes.size)],
                      dtype=float)
     amplitudes = weight_model.amplitudes
     kept = np.ones(len(forests))
@@ -590,14 +646,18 @@ def factorized_three_forest_numerator(forests, orders, xi1d, xi, binning, distan
         theta_max = 2 * np.arcsin(min(1.0, binning.transverse_edges[-1] / (2 * transverse_min)))
         theta_grid = ThetaGrid.hybrid(theta_max, step=np.radians(0.02))
 
-    # Mean neighbour line: every grid pixel with coverage, weights mw(λ) q(λ)
+    # Mean neighbour line: every grid pixel with coverage, weights mw(λ) q(λ), or with mean
+    # coverage the mean weight Σ w / Σ a
     n_grid = len(classes.common_mask)
-    coverage = mean_coverage(forests, amplitudes, grid, n_grid)
+    coverage = coverage_fraction(forests, amplitudes, grid, n_grid)
     line_index = np.flatnonzero(coverage > 0)
     line_log_lambda = grid.log_lambda(grid.origin + grid.step * line_index)
     line_z = 10**line_log_lambda / lambda_abs - 1
     line_distance, line_transverse = (np.asarray(x, dtype=float) for x in distances(line_z))
-    line_weight = weight_model.shape(line_log_lambda) * coverage[line_index]
+    if mean_coverage:
+        line_weight = mean_line_weight(forests, amplitudes, grid, n_grid)[line_index]
+    else:
+        line_weight = weight_model.shape(line_log_lambda) * coverage[line_index]
     line_one_plus_z = 1 + line_z
 
     def line(theta):
@@ -652,7 +712,9 @@ def factorized_three_forest_numerator(forests, orders, xi1d, xi, binning, distan
             central = representatives.forest(c)
             other = line(centres[a])
             bins = pair_bins(central, other, binning)
-            weights = central.weight[:, None] * other.weight[None, :]
+            # numerator weights of the central representative (1 with mean coverage: M_C is
+            # in its S block)
+            weights = representatives.numerator_weight(c)[:, None] * other.weight[None, :]
             bins = np.where(weights > 0, bins, -1)
             cached[key] = (bins, weights)
         return cached[key]
@@ -687,6 +749,7 @@ def factorized_three_forest_numerator(forests, orders, xi1d, xi, binning, distan
         "n_cells": len(label),
         "n_triples": n_triples,
         "line_pixels": len(line_index),
+        "mean_coverage": bool(mean_coverage),
     }
     return numerator, diagnostics
 
