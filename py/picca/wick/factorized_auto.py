@@ -551,12 +551,8 @@ class ForestClasses:
 
 
 def _supported(xi1d, log_lambda):
-    """Pixels whose Xi1D bin has a measured, positive variance (Boolean ndarray)."""
-    bins = np.floor((log_lambda - xi1d.log_lambda_min) / xi1d.delta_log_lambda + 0.5).astype(int)
-    ok = (bins >= 0) & (bins < len(xi1d.variance))
-    ok[ok] &= (xi1d.variance_pairs[bins[ok]] > 0) & (xi1d.variance[bins[ok]] > 0)
-    ok[ok] &= np.isfinite(xi1d.variance[bins[ok]])
-    return ok
+    """Pixels with a measured, positive same-forest variance (Boolean ndarray)."""
+    return xi1d.supported(log_lambda)
 
 
 class RepresentativeForests:
@@ -566,8 +562,9 @@ class RepresentativeForests:
     ----------
     classes : ForestClasses
     weights : WeightModel
-    xi1d : Xi1DCovariance
-        Xi1D table (its forests are not used); provides the grid and the table.
+    xi1d : Xi1DCovariance or PixelGridCovariance
+        Same-forest covariance table (its forests are not used): ``supported`` and
+        ``block``.
     distances : callable
         ``distances(z)`` returning the radial and transverse comoving distances (h⁻¹ Mpc).
     lambda_abs : float
@@ -584,8 +581,6 @@ class RepresentativeForests:
 
     def __init__(self, classes, weights, xi1d, distances, lambda_abs, reproject,
                  coverage=None):
-        from .xi1d_covariance import Xi1DCovariance
-
         self.classes = classes
         self.weights = weights
         self.distances = distances
@@ -593,7 +588,6 @@ class RepresentativeForests:
         self.reproject = reproject
         self.coverage = coverage
         self._xi1d = xi1d
-        self._xi1d_class = Xi1DCovariance
         self._geometry = {}
         self._numerator = {}
         self._grid_index = {}
@@ -635,21 +629,12 @@ class RepresentativeForests:
         """S block of the representative forest of a class (ndarray)."""
         if label not in self._blocks:
             forest = self.forest(label)
-            xi = self._xi1d
-            correlation, correlation_pairs = xi.correlation, xi.correlation_pairs
-            if self.coverage is not None:
-                # lags longer than any forest (pairs of the class union never in one
-                # forest, M_C = 0): correlation 0
-                unmeasured = ~(np.asarray(correlation_pairs) > 0)
-                correlation = np.where(unmeasured, 0.0, correlation)
-                correlation_pairs = np.where(unmeasured, 1.0, correlation_pairs)
-            provider = self._xi1d_class(
-                [forest], xi.log_lambda_min, xi.delta_log_lambda, xi.variance, correlation,
-                xi.variance_pairs, correlation_pairs, input_projected=xi.input_projected,
-                reproject=self.reproject,
-                projection_orders=[self.classes.classes[label].order] if self.reproject else None,
-                cache_size=0)
-            block = provider(0, 0)
+            # with mean coverage, lags longer than any forest (pairs of the class union
+            # never in one forest, M_C = 0): correlation 0
+            block = self._xi1d.block(
+                forest, reproject=self.reproject,
+                order=self.classes.classes[label].order if self.reproject else None,
+                zero_unmeasured_lags=self.coverage is not None)
             if self.coverage is not None:
                 block = block * self.coverage.moment(label, self._grid_index[label])
             self._blocks[label] = block

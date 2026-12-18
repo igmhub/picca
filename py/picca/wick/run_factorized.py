@@ -24,7 +24,7 @@ from .estimator_geometry import Binning, SkyNeighbours
 from .factorized_auto import DEFAULT_MASK_FRACTION_EDGES, ThetaGrid, factorized_auto_covariance
 from .mpi_utils import run_or_abort
 from .run_leading_terms import file_sha256, read_catalogues, write_covariance
-from .xi1d_covariance import Xi1DCovariance
+from .pixel_covariance import same_forest_table
 
 
 NFOREST_TERMS = {2: ("T1", "T2", "T3"), 3: ("TSX",), 4: ("TXX",)}
@@ -190,8 +190,6 @@ def main(cmdargs=None):
 
 def compute(args, comm):
     """Collective part of :func:`main`, run on every MPI rank."""
-    import fitsio
-
     rank = 0 if comm is None else comm.rank
     start = time.perf_counter()
 
@@ -207,10 +205,8 @@ def compute(args, comm):
     log(f"{len(forests)} forests")
     assigned = None if args.region_pixels is None else np.isin(pixels, args.region_pixels)
 
-    xi1d_header = fitsio.read_header(str(args.xi1d), ext="1DCOR")
-    if "PROJ" not in xi1d_header:
-        raise ValueError("Xi1D table without PROJ key; recompute it with picca_cf1d")
-    xi1d = Xi1DCovariance.from_fits(args.xi1d, [], input_projected=bool(xi1d_header["PROJ"]))
+    # picca_cf1d table (1DCOR) or pixel-grid table (PIXCOV)
+    xi1d = same_forest_table(args.xi1d, [])
 
     # Fiducial cosmology and blinding exactly as read_catalogues (and picca_cf).
     blinding = io.read_blinding(args.in_dir, lambda_abs=args.lambda_abs)

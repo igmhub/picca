@@ -46,7 +46,7 @@ from .leading_terms.auto_correlation import assign_first_forests, leading_auto_c
 from .leading_terms.cross_correlation import assign_cross_forests, leading_cross_covariance
 from .leading_terms.forest_covariance_cache import ForestCovarianceCache
 from .mpi_utils import run_or_abort
-from .xi1d_covariance import Xi1DCovariance
+from .pixel_covariance import same_forest_table
 
 # Variant tag of the Xi1D same-forest covariance in the cache.
 TAG = "xi1d"
@@ -313,15 +313,13 @@ def compute(args, comm):
         log("WARNING: Xi1D blocks are not reprojected (--reproject). The survey-averaged "
             "blocks violate the continuum-projection constraints of individual forests, "
             "and the covariance may be indefinite.")
-    xi1d_header = fitsio.read_header(str(args.xi1d), ext="1DCOR")
-    if "PROJ" not in xi1d_header:
-        raise ValueError("Xi1D table without PROJ key; recompute it with picca_cf1d")
-    provider = Xi1DCovariance.from_fits(
-        args.xi1d, forests, input_projected=bool(xi1d_header["PROJ"]),
-        reproject=args.reproject, projection_orders=orders if args.reproject else None,
+    # picca_cf1d table (1DCOR) or pixel-grid table (PIXCOV)
+    provider = same_forest_table(
+        args.xi1d, forests, reproject=args.reproject,
+        projection_orders=orders if args.reproject else None,
     )
     metadata = {
-        "provider": "Xi1DCovariance",
+        "provider": type(provider).__name__,
         "xi1d": str(args.xi1d),
         "xi1d_sha256": file_sha256(args.xi1d),
         "reproject": args.reproject,

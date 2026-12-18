@@ -50,6 +50,7 @@ from .exact_covariance import (
     auto_covariance,
     cross_covariance,
 )
+from .pixel_covariance import PixelGridCovariance, same_forest_table
 from .xi1d_covariance import Xi1DCovariance
 
 __all__ = [
@@ -61,6 +62,8 @@ __all__ = [
     "Quasar",
     "SkyNeighbours",
     "Xi1DCovariance",
+    "PixelGridCovariance",
+    "same_forest_table",
     "auto_covariance",
     "cross_covariance",
     "cross_design",

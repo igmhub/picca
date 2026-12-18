@@ -237,10 +237,43 @@ class Xi1DCovariance:
             Wavelengths or lags outside the measured support, two pixels in one Xi1D
             bin, or non-finite or non-positive sampled entries.
         """
-        forest = self.forests[index]
-        bins = np.floor(
-            (forest.log_lambda - self.log_lambda_min) / self.delta_log_lambda + 0.5
+        order = self.projection_orders[index] if self.reproject else None
+        block = self.block(self.forests[index], order=order)
+        block.setflags(write=False)
+        return block
+
+    def bins(self, log_lambda):
+        """Xi1D bin of log10 wavelengths, by rounding (ndarray of int)."""
+        return np.floor(
+            (np.asarray(log_lambda) - self.log_lambda_min) / self.delta_log_lambda + 0.5
         ).astype(int)
+
+    def supported(self, log_lambda):
+        """Pixels whose Xi1D bin has a measured, positive variance (Boolean ndarray)."""
+        bins = self.bins(log_lambda)
+        ok = (bins >= 0) & (bins < len(self.variance))
+        ok[ok] &= (self.variance_pairs[bins[ok]] > 0) & (self.variance[bins[ok]] > 0)
+        ok[ok] &= np.isfinite(self.variance[bins[ok]])
+        return ok
+
+    def block(self, forest, *, reproject=None, order=None, zero_unmeasured_lags=False):
+        """Covariance block of any forest (not necessarily in ``forests``).
+
+        Parameters
+        ----------
+        forest : Forest
+        reproject : bool, optional
+            Default ``self.reproject``.
+        order : {0, 1}, optional
+            Projection order, required to reproject.
+        zero_unmeasured_lags : bool, default=False
+            Correlation 0 at lags without measured pairs instead of an error.
+
+        Returns
+        -------
+        ndarray, shape (n_pixel, n_pixel)
+        """
+        bins = self.bins(forest.log_lambda)
         if np.any(bins < 0) or np.any(bins >= len(self.variance)):
             raise ValueError("Forest wavelengths exceed measured Xi1D support")
         if len(np.unique(bins)) != len(bins):
@@ -250,21 +283,24 @@ class Xi1DCovariance:
         lag = np.abs(bins[:, None] - bins)
         variance = self.variance[bins]
         correlation = self.correlation[lag]
+        pairs = self.correlation_pairs[lag]
+        if zero_unmeasured_lags:
+            correlation = np.where(pairs > 0, correlation, 0.0)
+            pairs = np.where(pairs > 0, pairs, 1)
         if (
             np.any(self.variance_pairs[bins] <= 0)
-            or np.any(self.correlation_pairs[lag] <= 0)
+            or np.any(pairs <= 0)
             or not np.isfinite(variance).all()
             or np.any(variance <= 0)
             or not np.isfinite(correlation).all()
         ):
             raise ValueError("Missing or invalid measured Xi1D variance/lag bins")
         block = np.sqrt(variance[:, None] * variance) * correlation
-        if self.reproject:
-            projection = projection_matrix(
-                forest.log_lambda, forest.weight, self.projection_orders[index]
-            )
+        if self.reproject if reproject is None else reproject:
+            if order is None:
+                raise ValueError("Specify the projection order to reproject")
+            projection = projection_matrix(forest.log_lambda, forest.weight, order)
             block = projection @ block @ projection.T
-        block.setflags(write=False)
         return block
 
     def __call__(self, first, second):
