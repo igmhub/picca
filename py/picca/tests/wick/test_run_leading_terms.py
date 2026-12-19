@@ -88,7 +88,7 @@ def test_auto_output(auto_run):
     covariance, weights = table["CO"], table["WE"]
     assert covariance.shape == (225, 225)
     assert header["TERMS"] == "T1,T2,T3" and header["REBIN"] == 3 and header["CORR"] == "cf"
-    assert header["PROJ"] and not header["REPROJ"]
+    assert header["PROJ"] and "REPROJ" not in header
     assert_allclose(covariance, terms["T1"] + terms["T2"] + terms["T3"], rtol=1e-12)
     assert_allclose(covariance, covariance.T, rtol=1e-12, atol=0)
 

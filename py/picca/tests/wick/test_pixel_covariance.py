@@ -4,29 +4,25 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from picca.wick import Binning, Forest, SkyNeighbours
-from picca.wick.factorized_auto import PixelGrid, factorized_auto_covariance
-from picca.wick.leading_terms.auto_pair_kernels import auto_covariance_leading
+from picca.wick import Forest
+from picca.wick.factorized_auto import PixelGrid
 from picca.wick.pixel_covariance import (PixelGridCovariance, measure_pixel_grid_covariance,
                                          same_forest_table, write_pixel_grid_covariance)
 
-from .test_factorized_auto import (GAPS, LYA, ORIGIN, STEP, catalogue, centred_grid,
-                                   distances)
+from .test_factorized_auto import ORIGIN, STEP
 
 GRID = PixelGrid(False, ORIGIN, STEP)
 N_GRID = 120
 
 
-def table(forests=(), reproject=False):
+def table(forests=()):
     """Pixel-grid table on the grid of the synthetic catalogue."""
     n = np.arange(N_GRID)
     variance = 0.3 + 0.1 * np.cos(n / 20.0)
     correlation = np.exp(-n / 3.0) * np.cos(n / 7.0)
     counts = np.ones(N_GRID, dtype=int)
     return PixelGridCovariance(forests, GRID, variance, correlation, counts, counts,
-                               input_projected=True, reproject=reproject,
-                               projection_orders=[1] * len(forests) if reproject else None,
-                               cache_size=64)
+                               input_projected=True, cache_size=64)
 
 
 def gapped_forest():
@@ -106,27 +102,6 @@ def test_measurement_reproduces_the_lag_sums(tmp_path):
         same_forest_table(filename, wrong)
 
 
-@pytest.mark.parametrize("missing", [(), (30, 31)])
-def test_factorized_with_pixel_table(missing):
-    """Forests that are their own representatives reproduce the exact leading terms with a
-    pixel-grid table (as test_exact_for_representative_catalogue with Xi1D)."""
-    forests = catalogue(missing)
-    binning = Binning(np.arange(0, 61, 6.0), np.arange(0, 41, 8.0))
-    reference = auto_covariance_leading(forests, table(forests, reproject=True), binning,
-                                        return_numerators=False)
-    result = factorized_auto_covariance(
-        forests, [1] * len(forests), table(), binning, distances, LYA,
-        neighbours=SkyNeighbours(forests, 40.0), reproject=True,
-        theta_grid=centred_grid(len(forests)), pair_rule="index", lambda_class_step=10.0,
-        **GAPS)
-    assert_allclose(result["weights"], reference["weights"], rtol=1e-10)
-    valid = reference["valid_bins"]
-    for term in ("T1", "T2", "T3"):
-        ref = reference["terms"][term][np.ix_(valid, valid)]
-        assert_allclose(result["terms"][term][np.ix_(valid, valid)], ref, rtol=1e-8,
-                        atol=1e-12 * np.abs(ref).max())
-
-
 def test_driver_measures_the_table_by_default(tmp_path):
     """Without --xi1d the factorized driver measures the pixel-grid table on the deltas it
     reads, writes it to <out>-cf1d-pixel.fits, and gives the same covariance as with
@@ -158,25 +133,6 @@ def test_driver_measures_the_table_by_default(tmp_path):
     for name in ("VAR", "CORR", "NCORR"):
         assert_allclose(fitsio.read(cli, "PIXCOV")[name], fitsio.read(table, "PIXCOV")[name],
                         rtol=1e-12)
-
-
-@pytest.mark.parametrize("order", [0, 1])
-def test_reprojection(order):
-    """reproject=True gives P_f S_f P_fᵀ with the forest's own weights and order."""
-    from picca.wick import projection_matrix
-
-    forest, _ = gapped_forest()
-    plain = table([forest])(0, 0)
-    projected = PixelGridCovariance(
-        [forest], GRID, table().variance, table().correlation, np.ones(N_GRID, dtype=int),
-        np.ones(N_GRID, dtype=int), input_projected=True, reproject=True,
-        projection_orders=[order])(0, 0)
-    projection = projection_matrix(forest.log_lambda, forest.weight, order)
-    assert_allclose(projected, projection @ plain @ projection.T, rtol=1e-12, atol=1e-14)
-    with pytest.raises(ValueError, match="projection order"):
-        PixelGridCovariance([forest], GRID, table().variance, table().correlation,
-                            np.ones(N_GRID), np.ones(N_GRID), input_projected=True,
-                            reproject=True)
 
 
 def test_rejects_picca_cf1d_tables(tmp_path):

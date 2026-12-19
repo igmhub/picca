@@ -77,15 +77,9 @@ per-forest pixel-covariance model on a subset of forests.** This is a survey-ave
   of −0.17;
 - the blocks violate the continuum-projection constraints of individual forests.
 
-`reproject=True` (`--reproject`) applies each forest's own projection, P_f S_f P_fᵀ. On the tested
-subset this removed the negative modes. That is not a proof that the blocks are correct.
-
-The indefinite blocks propagate to the estimator covariance. On one DR2 Loa pixel at production
-binning (picca_cf1d blocks without reprojection), the cross covariance had λ_min/λ_max = −0.10 (3
-negative eigenvalues out of 5000), while the auto covariance was positive definite
-(λ_min/λ_max = 5.8 × 10⁻⁴). With `--reproject`, the cross covariance became positive definite
-(λ_min/λ_max = 7.9 × 10⁻⁴). The variances fell by 2% (median ratio 0.981, 5–95% range
-0.973–0.992), and the median correlation between bins adjacent in r∥ fell from 0.169 to 0.151.
+With the picca_cf1d tables, the per-forest reprojection P_f S_f P_fᵀ removed these negative
+modes; it has been removed with them. The pixel-grid table is measured on projected deltas,
+so the continuum projection is in it on average, and the blocks are used as measured.
 
 ## Package layout
 
@@ -115,23 +109,16 @@ drivers run serially.
 picca_wick_cf1d_pixel.py --in-dir deltas/ --rebin-factor 3 --out cf1d_pixel.fits
 
 # Auto-correlation covariance (binning options as picca_cf)
-srun -n 64 picca_wick_leading.py --in-dir deltas/ --xi1d cf1d_pixel.fits --reproject \
+srun -n 64 picca_wick_leading.py --in-dir deltas/ --xi1d cf1d_pixel.fits \
     --rebin-factor 3 --rp-max 200 --rt-max 200 --np 50 --nt 50 --out wick_cf.fits
 
 # Cross-correlation covariance (binning options as picca_xcf)
 srun -n 32 picca_wick_leading.py --in-dir deltas/ --drq catalogue.fits --mode desi \
-    --xi1d cf1d_pixel.fits --reproject --rebin-factor 3 --memory-limit-mb 12000 --out wick_xcf.fits
+    --xi1d cf1d_pixel.fits --rebin-factor 3 --memory-limit-mb 12000 --out wick_xcf.fits
 
 # Use it as the covariance of an exported correlation
 picca_export.py --data cf.fits.gz --dmat dmat.fits.gz --cov wick_cf.fits --out cf_exp.fits.gz
 ```
-
-**Use `--reproject`.** The measured deltas of each forest are projected with that forest's
-own weights, so the true pixel covariance has no power along its continuum modes. The
-survey-averaged blocks do not satisfy this, and without reprojection the covariance can be
-indefinite (see *Same-forest covariance*). Reprojection leaves blocks that already satisfy the
-constraint unchanged. It does not correct the other limitations of the survey-averaged approximation. The
-default is off, for reproducibility with earlier results; the tool prints a warning when it is off.
 
 The reader, cosmology and weight options are those of `picca_cf` / `picca_xcf`. Some of their
 options are not reproduced: pair redshift cuts, redshift-error cuts, r–μ binning, unfolded
@@ -149,8 +136,8 @@ Output file:
   covariance-file`), `WE` and `VALID`. Empty bins have zero rows and columns.
 - HDU 2 `TERMS`: the separate terms.
 
-The headers record the options, the rebin factor, the same-forest table file and its SHA-256, and whether the
-blocks were reprojected. Only per-correlation covariances are written. The auto–cross block of a
+The headers record the options, the rebin factor and the same-forest table file and its
+SHA-256. Only per-correlation covariances are written. The auto–cross block of a
 joint covariance is not computed.
 
 ## Resources
@@ -184,16 +171,29 @@ of this package.
 
 1. **Weights.** w_i ≈ a_f mw(λ_i): a weight shape mw(λ), common to all forests (the mean
    weight of all forest pixels at each wavelength), times a per-forest amplitude
-   a_f = Σ w / Σ mw (`--weight-amplitude linear`, default), which keeps the sum of the
-   weights of every forest.
+   a_f = Σ w / Σ mw, which keeps the sum of the weights of every forest.
 2. **Forest classes.** Each forest is replaced by the representative forest of its class:
-   z_qso bin (`--z-class-step`, default 0.1), mask class and continuum-projection order.
-   The representative first and last pixels are the means of the class members, on the
-   common pixel grid. Forests without `z_qso` are classed by first and last wavelength
-   (`--lambda-class-step`, default 60 Å). The S blocks are the same-forest blocks of the
-   representative forests, as measured on projected deltas (default), or reprojected with
-   the representative's projection (`--reproject`).
-3. **Angles.** Each pair is moved to the centre of its θ bin. The grid is hybrid: steps of
+   z_qso bin (`--z-class-step`, default 0.1) and continuum-projection order. Forests
+   without `z_qso` are classed by first and last wavelength (`--lambda-class-step`,
+   default 60 Å).
+3. **Mean coverage.** Within each class C, every member is padded to the full grid with
+   zero weights (masked pixels, pixels removed from the delta file with zero weight,
+   pixels beyond its ends). The representative covers the pixels where a member has data.
+   - Estimator weights: mw1_C = Σ_{f∈C} w_f / Σ_{f∈C} a_f (mean of w / a_f weighted by
+     a_f). Then Σ_{f∈C} a_f mw1_C(λ) = Σ_{f∈C} w_f(λ) at every pixel.
+   - Numerators: they depend on the weights of each forest only through
+     w_i w_k S_f[i, k] (all of T1, T2, T3). The representative uses the class pair moments
+     M_C[i, k] = Σ_{f∈C} w_f(i) w_f(k) / Σ_{f∈C} a_f² in place of w_i w_k (S block times
+     M_C, unit numerator weights): exact for the second moments of the class, masks
+     (1 − p within one mask, (1 − p)² far apart), forest ends (M_C = 0 for pairs no
+     member contains) and spread of the weight shapes included. The correlation is set to
+     0 at lags longer than any forest.
+
+   Means weighted by a_f and a_f² matter: unweighted means overweight the faint forests,
+   whose weight shapes are the most extreme (pixel 800: level 1.44). The S blocks are the
+   pixel-grid blocks of the representative, not reprojected: it spans the union of its
+   members, and its own projection would leave part of each forest's mean δ.
+4. **Angles.** Each pair is moved to the centre of its θ bin. The grid is hybrid: steps of
    0.0025° up to 0.1° (`--theta-fine-step`, `--theta-fine-max`), 0.01° beyond
    (`--theta-step`). The fine steps matter only for the smallest transverse bin.
 
@@ -203,131 +203,41 @@ becomes a histogram of n1 = Σ a_f a_g and n2 = Σ a_f² a_g² in the cells:
     C_AB = Σ_cells n2 K_AB / (W_A W_B),    W_A = Σ_cells n1 w_A,
 
 where K and w are the kernel and the weights of the two representative forests at the
-bin centre.
-
-### Masks
-
-Masked pixels (DLAs, BALs, bad pixels) change the number of pixel pairs, so they change
-the covariance level. In every model, grid pixels missing in more than half of the forests
-that cover them (`--common-mask-threshold`) form a common observed-frame mask, removed
-from all representative forests. `--mask-model` selects how the other masks are handled:
-
-| Model | Options | Representative forests | Classes |
-|---|---|---|---|
-| kept fraction | `--mask-model kept-fraction` | complete; each pair weighted by r_f r_g, r_f = n_f / n_rep | z_qso |
-| gap classes | `--mask-model gaps` | one central gap of the class-mean masked fraction (`--mask-fraction-edges`) | z_qso × masked fraction |
-| single gap | `--mask-model gaps --mask-fraction-edges 0 1` | one central gap of the mean masked fraction | z_qso |
-| common mask only | `--mask-model common-only` | complete | z_qso |
-| mean coverage (default) | `--mask-model mean-coverage` | all pixels of the class members, no common mask; estimator weights mw1_C(λ) and pair moments M_C[i, k] in the numerators, class means with zeros for missing pixels | z_qso |
-
-To first order the leading terms and the weights scale as the number of pixel pairs
-n_f n_g, so the kept fraction enters as one more per-forest factor:
-n1 = Σ a_f a_g r_f r_g and n2 = Σ a_f² a_g² r_f r_g. This matches the weights and the
-numerator at once. A single gap cannot match both when the masks are correlated with the
-weight amplitudes, which is the case in the DESI data: forests more than 12% masked have
-amplitudes 30% higher than forests less than 2% masked.
-
-Mean coverage (test, 2-forest terms only): within each class C, every member is padded to
-the full grid with zero weights (masked pixels, pixels removed from the delta file with
-zero weight, pixels beyond its ends). The representative forest covers the pixels where a
-member has data.
-
-- Estimator weights: mw1_C = Σ_{f∈C} w_f / Σ_{f∈C} a_f (mean of u = w / a_f weighted by
-  a_f). Then Σ_{f∈C} a_f mw1_C(λ) = Σ_{f∈C} w_f(λ) at every pixel: the estimator weights
-  summed over the pairs of any two classes are exact at every separation.
-- Numerators: they depend on the weights of each forest only through w_i w_k S_f[i, k]
-  (all of T1, T2, T3). The representative uses the class pair moments
-  M_C[i, k] = Σ_{f∈C} w_f(i) w_f(k) / Σ_{f∈C} a_f² in place of w_i w_k (S block times
-  M_C, unit numerator weights): exact for the second moments of the class at every
-  separation, masks (1 − p within one mask, (1 − p)² far apart), forest ends (M_C = 0 for
-  pairs no member contains) and spread of the weight shapes included. The
-  correlation is set to 0 at lags longer than any forest (no measured pairs; M_C = 0).
-
-Means weighted by a_f and a_f² matter: unweighted means overweight the faint forests,
-whose weight shapes are the most extreme (pixel 800: level 1.44). Remaining
-approximations: the classes and the θ grid, and with `--reproject` the continuum projection
-of the representative (over the class union) instead of each forest's. This is why the
-default is no reprojection: the representative spans the union of its members, longer than
-any of them, and its projection leaves part of each forest's mean δ (pixel 800 with
-`--reproject`: 50–60 generalized eigenvalues of 1.2–1.8, constant along r∥). The 3-forest
-term TSX uses the same model (see below). The header records
-<mw1_C / mw> (`COVMW1`) and <M_C[i, i]> / <mw1_C²> (`COVQEXC`).
+bin centre. The header records <mw1_C / mw> (`COVMW1`) and <M_C[i, i]> / <mw1_C²>
+(`COVQEXC`).
 
 ### Validation
 
-DESI DR3 matterhorn-v2, HEALPix pixel 800 (884 forests in the pixel, 15,588 with
-partners, 9.4 × 10⁵ forest pairs), rebin 3, 50 × 50 bins of 4 h⁻¹ Mpc, `--reproject`. The
-reference is the exact leading-term covariance of the same pixel (`picca_wick_leading.py`).
-The level is the median ratio of the diagonals; the other columns are relative to it.
-Mask models, with z_qso classes of 0.05:
+DESI DR3 matterhorn-v2, HEALPix pixel 800 (884 forests in the pixel, 15,588 with partners,
+9.4 × 10⁵ forest pairs), rebin 3, 50 × 50 bins of 4 h⁻¹ Mpc, against the exact leading-term
+covariance of the same pixel (`picca_wick_leading.py`) with the same survey pixel-grid table:
+level (median ratio of the diagonals) 0.975, weights WE 1.012, diagonal 0.986–1.009 (5–95%),
+generalized eigenvalues 0.95–1.04 (1–99%, min 0.86), rms Δρ 0.0001. WE is 1.2% high on a
+single pixel only: its forests have higher weights than the class means of the whole region
+(sample variance of one pixel; the class means are exact for the full survey), and WE enters
+the covariance squared. The remaining offset is the variation of w / mw within the forests,
+which a common shape cannot follow (Cauchy-Schwarz).
 
-| Mask model | Classes | Cells | Level | Weights WE | Diagonal, 5–95% | Gen. eigenvalues, 1–99% |
-|---|---|---|---|---|---|---|
-| kept fraction | 48 | 155,192 | 0.959 | 1.004 | 0.979–1.014 | 0.92–1.10 |
-| gap classes | 315 | 463,914 | 0.962 | 0.992 | 0.978–1.012 | 0.91–1.06 |
-| single gap | 48 | 155,192 | 0.928 | 1.037 | 0.975–1.014 | 0.91–1.07 |
+Full nevis-v0 survey, all terms, against the sub-sampling covariance: median variance ratio
+1.007 (5–95% 0.934–1.084), flat in r∥ and r⊥ (0.94 in the first r⊥ bin).
 
-In all models the rms difference of the correlation coefficients is ≤ 0.001.
+Earlier models (removed): a common observed-frame mask with complete representatives and
+per-forest kept-pixel fractions (pixel 800: level 0.959–0.977), central gaps per
+masked-fraction class (0.962), least-squares amplitudes a_f = Σ w mw / Σ mw² (2.6% lower
+level), reprojected blocks (50–60 generalized eigenvalues of 1.2–1.8 with mean coverage),
+and the picca_cf1d table (full survey 0.938).
 
-Mean coverage and reprojection (linear amplitudes, z_qso classes of 0.1), each against the
-exact terms with the same treatment of the (picca_cf1d) same-forest table:
-
-| Model | Xi1D blocks | Level | Weights WE | First r⊥ / r∥ bin | Gen. eigenvalues, min / 1–99% / max | rms Δρ |
-|---|---|---|---|---|---|---|
-| kept fraction | `--reproject` | 0.977 | 0.995 | 1.00 / 0.94 | 0.90 / 0.92–1.10 / 1.13 | 0.0009 |
-| mean coverage | `--reproject` | 0.997 | 1.012 | 0.95 / 0.97 | 0.92 / 0.94–1.54 / 1.77 | 0.0012 |
-| kept fraction | as measured | 0.965 | 0.995 | 1.01 / 0.93 | 0.57 / 0.86–1.05 / 1.18 | 0.0006 |
-| **mean coverage (default)** | as measured | 0.970 | 1.012 | 0.96 / 0.96 | 0.80 / 0.95–1.04 / 1.06 | 0.0001 |
-
-WE is 1.2% high for mean coverage on a single pixel only: its forests cover 92.6% of the
-grid, against 93.5% for the class means of the whole region (the class means are exact for
-the full survey); WE enters the covariance squared, so about 2.4% of the level. The exact
-terms themselves change with the reprojection: without it, the level is 1.034 and some
-modes (each forest's mean δ) up to 1.97 times higher.
-The tables of this section use the earlier least-squares amplitude a_f = Σ w mw / Σ mw²;
-the linear amplitude adds 2.6% to the level (next table).
-
-Class width, kept fraction (`--z-class-step`; kernel time on 128 ranks):
-
-| z_qso step | Classes | Cells | Kernels | Level | Weights WE | Diagonal, 5–95% | Gen. eigenvalues, 1–99% (min) |
-|---|---|---|---|---|---|---|---|
-| 0.05 | 48 | 155,192 | 129 s | 0.959 | 1.004 | 0.979–1.014 | 0.92–1.10 (0.91) |
-| 0.1 (default) | 25 | 60,548 | 64 s | 0.951 | 1.007 | 0.977–1.017 | 0.92–1.10 (0.90) |
-| 0.2 | 13 | 20,578 | 28 s | 0.937 | 1.017 | 0.963–1.017 | 0.90–1.11 (0.85) |
-
-0.1 halves the kernel time for a 0.8% change of level; at 0.2 the level, the weights
-(5% at the 95th percentile) and the eigenvalue tails degrade.
-
-Weight amplitude (`--weight-amplitude`, kept fraction):
-
-| a_f | z_qso step | Level | Weights WE (5–95%) | Diagonal, 5–95% | Gen. eigenvalues, 1–99% |
-|---|---|---|---|---|---|
-| least squares | 0.1 | 0.951 | 1.007 (0.995–1.022) | 0.977–1.017 | 0.92–1.10 |
-| linear (default) | 0.1 | 0.977 | 0.995 (0.985–1.011) | 0.979–1.014 | 0.92–1.10 |
-| least squares | 0.05 | 0.959 | 1.004 (0.995–1.016) | 0.979–1.014 | 0.92–1.10 |
-| linear | 0.05 | 0.985 | 0.993 (0.985–1.004) | 0.980–1.012 | 0.92–1.10 |
-
-The covariance is quadratic in the weights of each forest (w_i w_k S_f[i,k]) and the
-estimator weights are linear in them. The least-squares a_f biases Σ w of a forest, which
-enters W_A twice; the linear a_f keeps it. The remaining level offset, −2.3% (−1.5% with
-classes of 0.05), is the variation of w / mw within the forests, which a common shape
-cannot follow (Cauchy-Schwarz): the weight shape depends on the signal-to-noise of the
-forest (steep for faint forests, whose weights follow the noise; flat for bright ones,
-limited by the LSS variance) and on the rest-frame wavelength (higher weights near Lyα).
-Tests on 20,000 sampled pairs of the same pixel show that the classes and the θ grid
-contribute < 1.5% to the level, and replacing the per-forest weights by mw(λ) alone
-(no a_f) halves the covariance. Averaging the masked pixels into mw as zero weights,
-instead of the kept fraction, would lower the level to about 0.85: a mask removes runs of
-pixels of one forest, so it enters the numerator as 1 − p, not (1 − p)².
+Class width (pixel 800, kernel time on 128 ranks): z_qso classes of 0.1 give 25 classes
+and 60,548 cells (64 s), 0.05 gives 48 and 155,192 (129 s) for a 0.8% higher level, 0.2
+degrades the level, the weights and the eigenvalue tails.
 
 ### Cost
 
 One kernel per populated cell, at about the cost of one forest pair. For a single pixel
-the cells hold a few pairs each (pixel 800: 16 pairs per cell with the default classes). On one 128-rank node, pixel 800
-took about 1 min of kernels with the defaults, 2 min with z_qso classes of 0.05 and 4 min
-with gap classes, against 16 rank-hours for the exact terms. For the full survey (about
-10⁹ pairs) the number of cells saturates at (θ bins) × (class pairs): about 10⁵ cells with
-the default classes, 4 × 10⁵ with z_qso classes of 0.05 and about 10⁷ with gap classes.
+the cells hold a few pairs each (pixel 800: 16 pairs per cell with the default classes). On
+one 128-rank node, pixel 800 took about 2 min of kernels, against 16 rank-hours for the
+exact terms. For the full survey (about 10⁹ pairs) the number of cells saturates at
+(θ bins) × (class pairs): about 10⁵ cells with the default classes.
 
 ```bash
 srun -n 128 -c 2 picca_wick_factorized.py --in-dir deltas/ \
@@ -340,8 +250,8 @@ section), 3 (TSX) and 4 (TXX), default `2,3,4`; 3 and 4 need the measured 2D
 correlation `--xi2d` (sections below).
 
 The output has the format of `picca_wick_leading.py` (HDUs `COV` and `TERMS`). The header
-records the factorization options (`MASKMOD`: mask model) and diagnostics (classes, cells, pairs, weight-model
-residual, mean masked fraction). `WE` is the factorized estimate of the estimator weights.
+records the factorization options and diagnostics (classes, cells, pairs, weight-model
+residual, mean coverage). `WE` is the factorized estimate of the estimator weights.
 Only the auto-correlation is implemented, without per-pixel output.
 
 ## Factorized 3-forest term (S × ξ)
@@ -358,32 +268,29 @@ deltas: correlation of projected deltas of different forests), scaled per bin by
 The term is linear in ξ, so the noise of the measurement adds scatter but no bias.
 
 Factorization (`factorized_three_forest`):
-- **central forest**: representative of its class, z_qso classes of
-  `--three-z-class-step` (default 0.2), weights a_c mw(λ), kept fraction r_c;
+- **central forest**: representative of its class (z_qso classes of
+  `--three-z-class-step`, default 0.2), with the mean coverage of the 2-forest terms: it
+  enters only through w_i w_k S̃_c[i, k], so the representative covers the union of its
+  class with the pair moments M_C[i, k] = Σ_{c∈C} w_c(i) w_c(k) / Σ_{c∈C} a_c² in the S
+  block (unit weights), over the central forests counted (`--region-pixels`);
 - **neighbours**: only their angle to c is kept, in θ bins α, β (default: 0.0025° up to
   0.1°, then `--three-theta-step` 0.02°). With a coverage independent of the angle, every
-  neighbour is replaced by a mean line with weights mw(λ) q(λ), where
-  q(λ) = Σ_a a_a v_a(λ) / Σ_a a_a is the amplitude-weighted fraction of forests with a
-  valid pixel at λ (forest ends and masks);
+  neighbour is replaced by a mean line with weights Σ_a w_a(λ) / Σ_a a_a over all forests,
+  zero for missing pixels, which keeps the neighbour weight sums;
 - **azimuth**: the angle between a and b around c is uniform, so ξ is averaged over the
   azimuth: X_αβ[j,l] = ⟨ξ(|d_j − d_l|, s (D_j + D_l)/2)⟩_φ (1 + z_jl)^γ, with
   s² = θ_α² + θ_β² − 2 θ_α θ_β cos φ, from a table of ring–ring averages
   (`--ring-step`, `--phi-resolution`).
 
 Then N_AB = Σ_C Σ_{α,β} Q_C(α,β) K_AB(C,α,β), with
-Q_C(α,β) = Σ_{c∈C} a_c² r_c [h_c(α) h_c(β) − δ_αβ Σ_{a∈α} a_a²], h_c(α) = Σ_{a∈α} a_a
+Q_C(α,β) = Σ_{c∈C} a_c² [h_c(α) h_c(β) − δ_αβ Σ_{a∈α} a_a²], h_c(α) = Σ_{a∈α} a_a
 (the a = b pairs removed exactly), and the kernel
-K_AB = Σ H^α_A[i,j] S̃_C[i,k] H^β_B[k,l] X_αβ[j,l], H^α_A[i,j] = 1_A(i,j;θ_α) mw_i mw_j q_j,
+K_AB = Σ H^α_A[i,j] (S̃_C M_C)[i,k] H^β_B[k,l] X_αβ[j,l], H^α_A[i,j] = 1_A(i,j;θ_α) m_j
+with m the mean-line weights,
 once per cell (C, α ≤ β). The cos(s/2) factor of r∥ between the two neighbours is omitted
 (less than 5 × 10⁻⁴ for s < 3.5°).
 
-Mean coverage (`--mask-model mean-coverage`, default): the central forest enters only
-through w_i w_k S̃_c[i, k], as in the 2-forest terms. Its representative covers the union of
-its class with the pair moments M_C[i, k] = Σ_{c∈C} w_c(i) w_c(k) / Σ_{c∈C} a_c² in the S
-block (unit weights, r_c = 1), over the central forests counted (`--region-pixels`). The
-neighbours enter linearly: the mean line has weights Σ_a w_a(λ) / Σ_a a_a over all forests,
-zero for missing pixels, in place of mw(λ) q(λ). For identical forests with common masks and
-ξ(r∥) only, this is exact (without reprojection); the kept fraction is not.
+For identical forests with common masks and ξ(r∥) only, this is exact.
 
 Tests: the kernel against a naive four-index sum; the factorization is exact (to the
 omitted cos(s/2)) for identical forests with θ at the bin centres and a ξ independent of
@@ -451,9 +358,11 @@ Options: `--four-z-step`, `--four-nside`, `--four-grid-step`, `--four-sub-step`,
 - sparse kernels and drivers against the exact covariance;
 - per-pixel weights against `picca_cf` / `picca_xcf`;
 - the command-line tool end to end, including the `picca_export --cov` round trip;
-- the factorized terms against the exact terms for catalogues of representative forests
-  (with and without masks), the θ grid, the weight model, the mask models and the pair
-  histogram.
+- the pixel-grid same-forest table: measurement (lag sums), blocks, file format, the
+  measurement by the drivers and the rejection of picca_cf1d tables;
+- the factorized terms against the exact terms for classes of identically shaped and
+  masked forests, the class mean coverage and pair moments, the θ grid, the weight model
+  and the pair histogram.
 
 `test_mpi_utils.py` and `test_run_leading_terms.py` initialize MPI: on NERSC, run them on
 a compute node (for example `srun -n 1 python -m pytest ...`), not on a login node.

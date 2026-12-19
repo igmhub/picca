@@ -246,30 +246,6 @@ def test_driver_adds_the_three_forest_term():
                                    neighbours=neighbours, terms=("TSX",))
 
 
-def test_three_forest_term_with_mean_coverage():
-    """Identical complete forests with weights a_f mw: mean coverage and kept fraction
-    give the same TSX numerator."""
-    from picca.wick.factorized_auto import factorized_auto_covariance
-
-    forests = lattice(4)
-    orders = [1] * len(forests)
-    binning = Binning(np.linspace(0, 60, 16), np.linspace(0, 40, 11), folded=True)
-    neighbours = SkyNeighbours(forests, 40.0)
-    theta = centred_grid(forests)
-    options = {"xi": toy_xi(3.8), "theta_grid": theta, "ring_step": 0.5}
-    results = [factorized_auto_covariance(forests, orders, pixel_table(), binning, distances,
-                                          LYA, neighbours=neighbours, theta_grid=theta,
-                                          terms=("T1", "TSX"), three_forest=options,
-                                          kept_fraction=not mc, mean_coverage=mc)
-               for mc in (False, True)]
-    assert results[1]["diagnostics"]["three_forest"]["mean_coverage"]
-    valid = np.outer(results[0]["valid_bins"], results[0]["valid_bins"])
-    numerators = [r["terms"]["TSX"] * np.outer(r["weights"], r["weights"]) for r in results]
-    assert np.any(numerators[0][valid] != 0)
-    assert_allclose(numerators[1][valid], numerators[0][valid], rtol=1e-8,
-                    atol=1e-12 * np.abs(numerators[0][valid]).max())
-
-
 def masked_lattice(n_side, missing):
     """lattice(n_side) without the grid pixels ``missing`` in every forest."""
     forests = []
@@ -284,8 +260,7 @@ def masked_lattice(n_side, missing):
 
 @pytest.mark.parametrize("gamma", [0.0, 3.8])
 def test_mean_coverage_exact_with_common_masks(gamma):
-    """Identical masked forests, ξ(r∥) only, no reprojection: mean coverage is exact (the
-    kept fraction is not: it spreads the masks over the representative)."""
+    """Identical masked forests, ξ(r∥) only: the mean coverage is exact."""
     missing = (12, 13, 14, 30)
     forests = masked_lattice(4, missing)
     orders = [1] * len(forests)
@@ -293,21 +268,17 @@ def test_mean_coverage_exact_with_common_masks(gamma):
     xi = toy_xi(gamma, transverse_dependence=False)
     neighbours = SkyNeighbours(forests, 40.0)
     table = pixel_table()
-    blocks = pixel_table(forests, reproject=False)
+    blocks = pixel_table(forests)
     exact = exact_three_forest_numerator(forests, lambda i: blocks(i, i), xi, binning, LYA,
                                          neighbours)
     grid = PixelGrid.from_forests(forests)
-    numerators = {}
-    for mc in (False, True):
-        numerators[mc], diagnostics = factorized_three_forest_numerator(
-            forests, orders, table, xi, binning, distances, LYA, neighbours=neighbours,
-            grid=grid, weight_model=WeightModel(forests, grid), reproject=False,
-            theta_grid=centred_grid(forests), ring_step=0.5, common_mask_threshold=None,
-            kept_fraction=not mc, mean_coverage=mc)
-        assert diagnostics["n_classes"] == 1
+    numerator, diagnostics = factorized_three_forest_numerator(
+        forests, orders, table, xi, binning, distances, LYA, neighbours=neighbours,
+        grid=grid, weight_model=WeightModel(forests, grid),
+        theta_grid=centred_grid(forests), ring_step=0.5)
+    assert diagnostics["n_classes"] == 1
     # cos(s/2) of r∥ omitted, as test_exact_when_xi_has_no_transverse_dependence
-    assert_allclose(numerators[True], exact, rtol=0, atol=1e-6 * np.abs(exact).max())
-    assert np.abs(numerators[False] - exact).max() > 1e-3 * np.abs(exact).max()
+    assert_allclose(numerator, exact, rtol=0, atol=1e-6 * np.abs(exact).max())
 
 
 def test_mean_coverage_with_central_subset():
@@ -324,15 +295,14 @@ def test_mean_coverage_with_central_subset():
     xi = toy_xi(3.8, transverse_dependence=False)
     neighbours = SkyNeighbours(forests, 40.0)
     table = pixel_table()
-    blocks = pixel_table(forests, reproject=False)
+    blocks = pixel_table(forests)
     exact = exact_three_forest_numerator(forests, lambda i: blocks(i, i), xi, binning, LYA,
                                          neighbours, centres=np.flatnonzero(assigned))
     grid = PixelGrid.from_forests(forests)
     numerator, diagnostics = factorized_three_forest_numerator(
         forests, orders, table, xi, binning, distances, LYA, neighbours=neighbours,
-        grid=grid, weight_model=WeightModel(forests, grid), reproject=False,
-        theta_grid=centred_grid(forests), ring_step=0.5, common_mask_threshold=None,
-        kept_fraction=False, mean_coverage=True, assigned=assigned)
+        grid=grid, weight_model=WeightModel(forests, grid),
+        theta_grid=centred_grid(forests), ring_step=0.5, assigned=assigned)
     assert diagnostics["n_classes"] == 2
     assert np.any(exact != 0)
     assert_allclose(numerator, exact, rtol=0, atol=1e-6 * np.abs(exact).max())
@@ -350,14 +320,3 @@ def test_mean_line_weight():
         total[grid.index(forest.log_lambda)] += forest.weight
     assert_allclose(line, total / amplitudes.sum(), rtol=1e-12)
     assert line[5] == 0 and line[6] == 0
-
-
-def test_mean_coverage_requires_kept_fraction_off():
-    forests = lattice(2)
-    grid = PixelGrid.from_forests(forests)
-    with pytest.raises(ValueError, match="kept_fraction"):
-        factorized_three_forest_numerator(
-            forests, [1] * 4, pixel_table(), toy_xi(), Binning(np.linspace(0, 60, 16),
-                                                              np.linspace(0, 40, 11)),
-            distances, LYA, neighbours=SkyNeighbours(forests, 40.0), grid=grid,
-            weight_model=WeightModel(forests, grid), mean_coverage=True)

@@ -5,7 +5,8 @@ format as ``picca_wick_leading.py`` (auto-correlation only), but the pair loop i
 replaced by a histogram of the forest pairs in (θ, class, class) cells and one
 leading-term kernel per cell; see :mod:`picca.wick.factorized_auto` for the method and
 its validation. Approximations: per-forest weights a_f mw(λ), representative forests per
-class (wavelength range, masked fraction, projection order), θ at the cell centre.
+class (quasar redshift and projection order) with the mean coverage of the class, θ at the
+cell centre.
 Same-forest covariance: the ``--xi1d`` table, by default measured on the deltas read on
 the pixel grid (:mod:`picca.wick.pixel_covariance`) and written to <out>-cf1d-pixel.fits.
 
@@ -23,7 +24,7 @@ import numpy as np
 from picca import constants, io
 
 from .estimator_geometry import Binning, SkyNeighbours
-from .factorized_auto import DEFAULT_MASK_FRACTION_EDGES, ThetaGrid, factorized_auto_covariance
+from .factorized_auto import ThetaGrid, factorized_auto_covariance
 from .mpi_utils import run_or_abort
 from .run_leading_terms import file_sha256, read_catalogues, write_covariance
 from .pixel_covariance import same_forest_provider
@@ -31,6 +32,14 @@ from .pixel_covariance import same_forest_provider
 
 NFOREST_TERMS = {2: ("T1", "T2", "T3"), 3: ("TSX",), 4: ("TXX",)}
 """Wick terms computed for each number of distinct forests (``--nforest``)."""
+
+
+def positive_float(value):
+    """argparse type: a float > 0."""
+    number = float(value)
+    if not number > 0:
+        raise argparse.ArgumentTypeError(f"{value} is not positive")
+    return number
 
 
 def parse_nforest(value):
@@ -59,11 +68,6 @@ def parse_arguments(cmdargs=None):
                         help="Same-forest covariance table: picca_wick_cf1d_pixel.py (PIXCOV) "
                              "output with the same deltas and rebin factor. Default: measured on the deltas read (pixel grid), "
                              "written to <out>-cf1d-pixel.fits")
-    parser.add_argument("--reproject", action="store_true",
-                        help="Reproject the representative same-forest blocks with their own "
-                             "continuum projection (default: no reprojection, the same-forest table "
-                             "is measured on projected deltas)")
-
     parser.add_argument("--rp-min", type=float, default=0.0, help="Min r-parallel [h^-1 Mpc]")
     parser.add_argument("--rp-max", type=float, default=200.0, help="Max r-parallel [h^-1 Mpc]")
     parser.add_argument("--rt-max", type=float, default=200.0,
@@ -102,35 +106,11 @@ def parse_arguments(cmdargs=None):
     group.add_argument("--theta-fine-step", type=float, default=0.0025,
                        help="Fine θ step [deg]")
     group.add_argument("--theta-step", type=float, default=0.01, help="Coarse θ step [deg]")
+    group.add_argument("--z-class-step", type=positive_float, default=0.1,
+                       help="Bin width of the quasar redshift classes")
     group.add_argument("--lambda-class-step", type=float, default=60.0,
-                       help="Bin width of the first and last forest wavelength [A]")
-    group.add_argument("--z-class-step", type=float, default=0.1,
-                       help="Bin width of the quasar redshift classes (<= 0: classes by "
-                            "first and last wavelength)")
-    group.add_argument("--mask-model",
-                       choices=("kept-fraction", "gaps", "common-only", "mean-coverage"),
-                       default="mean-coverage",
-                       help="2-forest terms. mean-coverage (default): no common mask, per-class "
-                            "mean weights (estimator weights) and pair moments (numerators) "
-                            "of w / a_f on the full grid, missing pixels as zero weights; "
-                            "kept-fraction: common mask and per-forest kept-pixel fractions on "
-                            "complete representative forests; gaps: central gaps per "
-                            "masked-fraction class (see --mask-fraction-edges); common-only: "
-                            "other masks ignored. The 3-forest term TSX uses the same model "
-                            "(gaps: kept-fraction off, no gap classes)")
-    group.add_argument("--mask-fraction-edges", type=float, nargs="+",
-                       default=list(DEFAULT_MASK_FRACTION_EDGES),
-                       help="Edges of the masked-fraction classes of --mask-model gaps "
-                            "('0 1': one mean gap per class)")
-    group.add_argument("--common-mask-threshold", type=float, default=0.5,
-                       help="Missing fraction above which a grid pixel is commonly masked")
-    group.add_argument("--weight-amplitude", choices=("linear", "least-squares"),
-                       default="linear",
-                       help="Per-forest amplitude a_f of the weights w ≈ a_f mw(λ): linear "
-                            "(Σw / Σmw, preserves the sum of the weights of every forest), "
-                            "or least squares (Σ w mw / Σ mw², the earlier default)")
-    group.add_argument("--no-common-mask", action="store_true",
-                       help="No common observed-frame mask")
+                       help="Bin width of the first and last forest wavelength [A], for "
+                            "classes of forests without quasar redshift")
     group = parser.add_argument_group("3-forest (S x ξ) and ξ x ξ terms")
     group.add_argument("--nforest", type=parse_nforest, default="2,3,4",
                        help="Comma-separated numbers of distinct forests of the Wick terms: "
@@ -232,11 +212,6 @@ def compute(args, comm):
     theta_grid = ThetaGrid.hybrid(theta_max, np.radians(args.theta_fine_max),
                                   np.radians(args.theta_fine_step), np.radians(args.theta_step))
     neighbours = SkyNeighbours(forests, args.rt_max)
-    kept_fraction = args.mask_model == "kept-fraction"
-    edges = args.mask_fraction_edges if args.mask_model == "gaps" else None
-    threshold = None if args.no_common_mask else args.common_mask_threshold
-    # mean coverage: no common mask in the 2-forest terms (the threshold is used by TSX)
-    mean_coverage = args.mask_model == "mean-coverage"
 
     three_forest = None
     if "TSX" in args.terms:
@@ -265,13 +240,9 @@ def compute(args, comm):
         }
     result = factorized_auto_covariance(
         forests, orders, xi1d, binning, distances, constants.ABSORBER_IGM[args.lambda_abs],
-        neighbours=neighbours, reproject=args.reproject, theta_grid=theta_grid,
-        lambda_class_step=args.lambda_class_step,
-        z_class_step=args.z_class_step if args.z_class_step > 0 else None,
-        mask_fraction_edges=edges,
-        common_mask_threshold=threshold, kept_fraction=kept_fraction,
-        mean_coverage=mean_coverage,
-        weight_amplitude=args.weight_amplitude, pair_rule=args.pair_rule, assigned=assigned, terms=args.terms,
+        neighbours=neighbours, theta_grid=theta_grid, z_class_step=args.z_class_step,
+        lambda_class_step=args.lambda_class_step, pair_rule=args.pair_rule,
+        assigned=assigned, terms=args.terms,
         comm=comm, log=log, log_interval=args.log_interval, three_forest=three_forest,
         four_forest=four_forest)
 
@@ -293,8 +264,6 @@ def compute(args, comm):
             {"name": "REBIN", "value": -1 if args.rebin_factor is None else args.rebin_factor,
              "comment": "Delta rebin factor (-1: none)"},
             {"name": "PROJ", "value": not args.no_project, "comment": "Projected deltas"},
-            {"name": "REPROJ", "value": args.reproject,
-             "comment": "Representative same-forest blocks reprojected"},
             {"name": "XI1D", "value": Path(xi1d_file).name,
              "comment": "Same-forest covariance table"},
             {"name": "XI1DSHA", "value": file_sha256(xi1d_file),
@@ -312,33 +281,19 @@ def compute(args, comm):
             {"name": "THSTEP", "value": args.theta_step, "comment": "Coarse theta step [deg]"},
             {"name": "LCLSTEP", "value": args.lambda_class_step,
              "comment": "Wavelength class step [A]"},
-            {"name": "ZCLSTEP", "value": args.z_class_step,
-             "comment": "z_qso class step (<= 0: wavelength classes)"},
-            {"name": "MFEDGES", "value": "none" if edges is None else ",".join(map(str, edges)),
-             "comment": "Masked-fraction class edges"},
-            {"name": "MASKMOD", "value": args.mask_model, "comment": "Mask model"},
-            {"name": "KEPTFRAC", "value": kept_fraction,
-             "comment": "Masks as per-forest kept fractions"},
-            {"name": "WAMPL", "value": args.weight_amplitude,
-             "comment": "Per-forest weight amplitude a_f"},
-            {"name": "CMTHRESH", "value": -1 if threshold is None else threshold,
-             "comment": "Common-mask threshold (-1: none)"},
+            {"name": "ZCLSTEP", "value": args.z_class_step, "comment": "z_qso class step"},
+            {"name": "MASKMOD", "value": "mean-coverage", "comment": "Mask model"},
             {"name": "NCLASS", "value": diag["n_classes"], "comment": "Forest classes"},
             {"name": "NCELL", "value": diag["n_cells"], "comment": "Populated cells"},
             {"name": "NTHETA", "value": diag["n_theta"], "comment": "Theta bins"},
             {"name": "NPAIR", "value": diag["n_pairs"], "comment": "Candidate forest pairs"},
             {"name": "WRESRMS", "value": diag["weight_residual_rms"],
              "comment": "rms of w / (a_f mw) - 1"},
-            {"name": "MASKFRAC", "value": diag["mean_masked_fraction"],
-             "comment": "Mean masked fraction"},
+            {"name": "COVMW1", "value": diag["coverage_summary"][0],
+             "comment": "Mean coverage <mw1 / mw>"},
+            {"name": "COVQEXC", "value": diag["coverage_summary"][1],
+             "comment": "Quadratic excess <M_C[i,i]> / <mw1_C^2>"},
         ]
-        if diag["coverage_summary"] is not None:
-            header += [
-                {"name": "COVMW1", "value": diag["coverage_summary"][0],
-                 "comment": "Mean coverage <mw1 / mw>"},
-                {"name": "COVQEXC", "value": diag["coverage_summary"][1],
-                 "comment": "Quadratic excess <M_C[i,i]> / <mw1_C^2>"},
-            ]
         if args.xi2d is not None and {3, 4} & set(args.nforest):
             header += [
                 {"name": "XIFILE", "value": args.xi2d.name, "comment": "Measured ξ"},

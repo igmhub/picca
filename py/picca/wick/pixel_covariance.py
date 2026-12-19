@@ -34,8 +34,6 @@ from functools import lru_cache
 import numpy as np
 from numba import njit
 
-from .continuum_projection import projection_matrix
-
 EXTNAME = "PIXCOV"
 
 
@@ -52,16 +50,13 @@ class PixelGridCovariance:
     variance_pairs, correlation_pairs : array_like, shape (n_grid,)
         Counts defining the measured support.
     input_projected : bool
-        Projection convention of the measured deltas (``PROJ``).
-    reproject : bool, default=False
-        Apply each forest's projection P_f S_f P_fᵀ (``projection_orders`` required).
-    projection_orders : sequence of {0, 1}, optional
+        Projection convention of the measured deltas (``PROJ``). The table of projected
+        deltas includes the continuum projection; it is not applied again.
     cache_size : int, default=2
     """
 
     def __init__(self, forests, grid, variance, correlation, variance_pairs,
-                 correlation_pairs, *, input_projected, reproject=False,
-                 projection_orders=None, cache_size=2):
+                 correlation_pairs, *, input_projected, cache_size=2):
         self.forests = tuple(forests)
         self.grid = grid
         self.variance = np.asarray(variance, dtype=float).copy()
@@ -78,24 +73,16 @@ class PixelGridCovariance:
         if not isinstance(input_projected, (bool, np.bool_)):
             raise ValueError("Declare input_projected explicitly as a Boolean")
         self.input_projected = bool(input_projected)
-        self.reproject = bool(reproject)
-        self.projection_orders = projection_orders
-        if reproject and (projection_orders is None
-                          or len(projection_orders) != len(self.forests)):
-            raise ValueError("Specify a projection order for every forest")
         self._cached = lru_cache(maxsize=cache_size)(self._compute)
 
     @classmethod
-    def from_table(cls, table, grid, forests, *, input_projected, reproject=False,
-                   projection_orders=None, cache_size=2):
+    def from_table(cls, table, grid, forests, *, input_projected, cache_size=2):
         """Provider from the output of :func:`measure_pixel_grid_covariance`."""
         return cls(forests, grid, table["VAR"], table["CORR"], table["NVAR"], table["NCORR"],
-                   input_projected=input_projected, reproject=reproject,
-                   projection_orders=projection_orders, cache_size=cache_size)
+                   input_projected=input_projected, cache_size=cache_size)
 
     @classmethod
-    def from_fits(cls, filename, forests, *, input_projected, reproject=False,
-                  projection_orders=None, cache_size=2):
+    def from_fits(cls, filename, forests, *, input_projected, cache_size=2):
         """Read a table written by :func:`write_pixel_grid_covariance`."""
         import fitsio
 
@@ -113,8 +100,7 @@ class PixelGridCovariance:
                 raise ValueError("Table and forest rebin factors differ")
         grid = PixelGrid(bool(header["GRIDLOG"]), float(header["ORIGIN"]), float(header["STEP"]))
         result = cls(forests, grid, table["VAR"], table["CORR"], table["NVAR"],
-                     table["NCORR"], input_projected=input_projected, reproject=reproject,
-                     projection_orders=projection_orders, cache_size=cache_size)
+                     table["NCORR"], input_projected=input_projected, cache_size=cache_size)
         result.source = str(filename)
         return result
 
@@ -129,16 +115,12 @@ class PixelGridCovariance:
         ok[ok] &= (self.variance_pairs[bins[ok]] > 0) & (self.variance[bins[ok]] > 0)
         return ok
 
-    def block(self, forest, *, reproject=None, order=None, zero_unmeasured_lags=False):
+    def block(self, forest, *, zero_unmeasured_lags=False):
         """S block of any forest (not necessarily in ``forests``).
 
         Parameters
         ----------
         forest : Forest
-        reproject : bool, optional
-            Default ``self.reproject``.
-        order : {0, 1}, optional
-            Projection order, required to reproject.
         zero_unmeasured_lags : bool, default=False
             R = 0 at lags without measured pairs (longer than any forest) instead of an
             error.
@@ -165,17 +147,10 @@ class PixelGridCovariance:
         if (np.any(self.variance_pairs[bins] <= 0) or np.any(variance <= 0)
                 or not np.isfinite(variance).all() or not np.isfinite(correlation).all()):
             raise ValueError("Missing or invalid measured pixel-grid variance")
-        block = np.sqrt(variance[:, None] * variance) * correlation
-        if self.reproject if reproject is None else reproject:
-            if order is None:
-                raise ValueError("Specify the projection order to reproject")
-            projection = projection_matrix(forest.log_lambda, forest.weight, order)
-            block = projection @ block @ projection.T
-        return block
+        return np.sqrt(variance[:, None] * variance) * correlation
 
     def _compute(self, index):
-        order = self.projection_orders[index] if self.reproject else None
-        block = self.block(self.forests[index], order=order)
+        block = self.block(self.forests[index])
         block.setflags(write=False)
         return block
 
@@ -294,8 +269,7 @@ def measured_table_path(out):
     return out + "-cf1d-pixel.fits"
 
 
-def same_forest_provider(args, measured, forests, *, reproject=False, projection_orders=None,
-                         cache_size=2, write=False):
+def same_forest_provider(args, measured, forests, *, cache_size=2, write=False):
     """Same-forest covariance of the drivers: ``--xi1d`` file, or the measured table.
 
     Parameters
@@ -305,7 +279,7 @@ def same_forest_provider(args, measured, forests, *, reproject=False, projection
     measured : tuple (table, grid) or None
         Table measured on the deltas read by the driver (``read_catalogues``), used when
         ``args.xi1d`` is None.
-    forests, reproject, projection_orders, cache_size
+    forests, cache_size
         As :class:`PixelGridCovariance`.
     write : bool, default=False
         Write the measured table to :func:`measured_table_path` (rank 0).
@@ -317,9 +291,7 @@ def same_forest_provider(args, measured, forests, *, reproject=False, projection
         File name of the table (given or written).
     """
     if args.xi1d is not None:
-        return same_forest_table(args.xi1d, forests, reproject=reproject,
-                                 projection_orders=projection_orders,
-                                 cache_size=cache_size), str(args.xi1d)
+        return same_forest_table(args.xi1d, forests, cache_size=cache_size), str(args.xi1d)
     if measured is None:
         raise ValueError("No --xi1d table and no measured table")
     table, grid = measured
@@ -330,14 +302,12 @@ def same_forest_provider(args, measured, forests, *, reproject=False, projection
             rebin_factor=args.rebin_factor, z_evol=args.z_evol,
             extra_header=[{"name": "INDIR", "value": str(args.in_dir)[-68:]}])
     provider = PixelGridCovariance.from_table(
-        table, grid, forests, input_projected=not args.no_project, reproject=reproject,
-        projection_orders=projection_orders, cache_size=cache_size)
+        table, grid, forests, input_projected=not args.no_project, cache_size=cache_size)
     provider.source = path
     return provider, path
 
 
-def same_forest_table(filename, forests, *, reproject=False, projection_orders=None,
-                      cache_size=2):
+def same_forest_table(filename, forests, *, cache_size=2):
     """Open a pixel-grid same-forest table (HDU ``PIXCOV``).
 
     The projection convention is read from ``PROJ``. ``picca_cf1d`` tables (HDU ``1DCOR``)
@@ -356,8 +326,6 @@ def same_forest_table(filename, forests, *, reproject=False, projection_orders=N
     if "PROJ" not in header:
         raise ValueError(f"{filename}: table without PROJ key")
     return PixelGridCovariance.from_fits(filename, forests, input_projected=bool(header["PROJ"]),
-                                         reproject=reproject,
-                                         projection_orders=projection_orders,
                                          cache_size=cache_size)
 
 

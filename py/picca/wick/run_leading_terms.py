@@ -50,7 +50,7 @@ from .mpi_utils import run_or_abort
 from .pixel_covariance import same_forest_provider
 
 # Variant tag of the same-forest covariance in the cache.
-TAG = "xi1d"
+TAG = "pixel_grid"
 
 
 def parse_arguments(cmdargs=None):
@@ -82,10 +82,6 @@ def parse_arguments(cmdargs=None):
                         help="Same-forest covariance table: picca_wick_cf1d_pixel.py (PIXCOV) "
                              "output with the same deltas and rebin factor. Default: measured on the deltas read (pixel grid), "
                              "written to <out>-cf1d-pixel.fits")
-    parser.add_argument("--reproject", action="store_true",
-                        help="Apply each forest's continuum projection to its same-forest block "
-                             "(recommended; see picca/wick/README.md)")
-
     parser.add_argument("--rp-min", type=float, default=None,
                         help="Min r-parallel [h^-1 Mpc]; default 0 (auto), -200 (cross)")
     parser.add_argument("--rp-max", type=float, default=200.0, help="Max r-parallel [h^-1 Mpc]")
@@ -321,21 +317,13 @@ def compute(args, comm):
     assigned = (None if args.region_pixels is None
                 else np.isin(pixels, args.region_pixels))
 
-    # Same-forest covariances; the input projection is the PROJ key of the table.
-    import fitsio
-
-    if not args.reproject:
-        log("WARNING: same-forest blocks are not reprojected (--reproject). The survey-averaged "
-            "blocks violate the continuum-projection constraints of individual forests, "
-            "and the covariance may be indefinite.")
-    # --xi1d table (PIXCOV or 1DCOR), or the pixel-grid table measured on the deltas read
+    # Same-forest covariances: --xi1d table, or the pixel-grid table measured on the deltas
+    # read (measured on projected deltas: not reprojected)
     if args.xi1d is None and args.region_pixels is not None:
         log("WARNING: no --xi1d: the same-forest table is measured on the deltas read only, "
             "not on the survey")
     provider, xi1d_file = same_forest_provider(
-        args, measured, forests, reproject=args.reproject,
-        projection_orders=orders if args.reproject else None, write=rank == 0,
-    )
+        args, measured, forests, write=rank == 0)
     if comm is not None:
         comm.Barrier()
     log(f"same-forest table: {xi1d_file} ({type(provider).__name__})")
@@ -343,7 +331,6 @@ def compute(args, comm):
         "provider": type(provider).__name__,
         "xi1d": xi1d_file,
         "xi1d_sha256": file_sha256(xi1d_file),
-        "reproject": args.reproject,
         "rebin_factor": args.rebin_factor,
         "in_dir": str(args.in_dir),
         "projected_deltas": not args.no_project,
@@ -405,8 +392,6 @@ def compute(args, comm):
             {"name": "REBIN", "value": -1 if args.rebin_factor is None else args.rebin_factor,
              "comment": "Delta rebin factor (-1: none)"},
             {"name": "PROJ", "value": not args.no_project, "comment": "Projected deltas"},
-            {"name": "REPROJ", "value": args.reproject,
-             "comment": "Same-forest blocks reprojected per forest"},
             {"name": "XI1D", "value": Path(metadata["xi1d"]).name,
              "comment": "Same-forest covariance table"},
             {"name": "XI1DSHA", "value": metadata["xi1d_sha256"],
