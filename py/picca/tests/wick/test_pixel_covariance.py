@@ -125,3 +125,36 @@ def test_factorized_with_pixel_table(missing):
         ref = reference["terms"][term][np.ix_(valid, valid)]
         assert_allclose(result["terms"][term][np.ix_(valid, valid)], ref, rtol=1e-8,
                         atol=1e-12 * np.abs(ref).max())
+
+
+def test_driver_measures_the_table_by_default(tmp_path):
+    """Without --xi1d the factorized driver measures the pixel-grid table on the deltas it
+    reads, writes it to <out>-cf1d-pixel.fits, and gives the same covariance as with
+    --xi1d of that file; the table equals picca_wick_cf1d_pixel.py."""
+    import fitsio
+
+    from picca.wick.pixel_covariance import main as measure_main
+    from picca.wick.pixel_covariance import measured_table_path
+    from picca.wick.run_factorized import compute, parse_arguments
+
+    from .test_run_leading_terms import ATTRIBUTES, DELTAS
+
+    common = ["--in-dir", str(DELTAS / "Delta_LYA_image"), "--in-attributes", ATTRIBUTES,
+              "--rebin-factor", "3", "--rp-min", "0", "--rp-max", "60", "--rt-max", "60",
+              "--np", "15", "--nt", "15", "--nproc", "1", "--nforest", "2"]
+    default = tmp_path / "default.fits"
+    compute(parse_arguments(common + ["--out", str(default)]), None)
+    table = measured_table_path(default)
+    assert table == str(tmp_path / "default-cf1d-pixel.fits")
+    explicit = tmp_path / "explicit.fits"
+    compute(parse_arguments(common + ["--out", str(explicit), "--xi1d", table]), None)
+    for name in ("CO", "WE"):
+        assert_allclose(fitsio.read(default, "COV")[name], fitsio.read(explicit, "COV")[name],
+                        rtol=1e-12)
+    assert fitsio.read_header(default, "COV")["XI1D"] == "default-cf1d-pixel.fits"
+
+    cli = tmp_path / "cli.fits"
+    measure_main([arg for arg in common if arg not in ("--nforest", "2")] + ["--out", str(cli)])
+    for name in ("VAR", "CORR", "NCORR"):
+        assert_allclose(fitsio.read(cli, "PIXCOV")[name], fitsio.read(table, "PIXCOV")[name],
+                        rtol=1e-12)

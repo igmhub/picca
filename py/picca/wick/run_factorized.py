@@ -6,6 +6,8 @@ replaced by a histogram of the forest pairs in (θ, class, class) cells and one
 leading-term kernel per cell; see :mod:`picca.wick.factorized_auto` for the method and
 its validation. Approximations: per-forest weights a_f mw(λ), representative forests per
 class (wavelength range, masked fraction, projection order), θ at the cell centre.
+Same-forest covariance: the ``--xi1d`` table, by default measured on the deltas read on
+the pixel grid (:mod:`picca.wick.pixel_covariance`) and written to <out>-cf1d-pixel.fits.
 
 Output FITS file: as ``picca_wick_leading.py`` (HDU ``COV`` with ``CO``, ``WE``,
 ``VALID``; HDU ``TERMS``), with the factorization options and diagnostics in the header.
@@ -24,7 +26,7 @@ from .estimator_geometry import Binning, SkyNeighbours
 from .factorized_auto import DEFAULT_MASK_FRACTION_EDGES, ThetaGrid, factorized_auto_covariance
 from .mpi_utils import run_or_abort
 from .run_leading_terms import file_sha256, read_catalogues, write_covariance
-from .pixel_covariance import same_forest_table
+from .pixel_covariance import same_forest_provider
 
 
 NFOREST_TERMS = {2: ("T1", "T2", "T3"), 3: ("TSX",), 4: ("TXX",)}
@@ -53,8 +55,11 @@ def parse_arguments(cmdargs=None):
     parser.add_argument("--in-dir", required=True, help="Directory of delta files")
     parser.add_argument("--in-attributes", default=None,
                         help="Delta attributes file (continuum order), as picca_cf")
-    parser.add_argument("--xi1d", type=Path, required=True,
-                        help="picca_cf1d output with the same deltas and rebin factor")
+    parser.add_argument("--xi1d", type=Path, default=None,
+                        help="Same-forest covariance table: picca_wick_cf1d_pixel.py (PIXCOV) "
+                             "or picca_cf1d (1DCOR) output with the same deltas and rebin "
+                             "factor. Default: measured on the deltas read (pixel grid), "
+                             "written to <out>-cf1d-pixel.fits")
     parser.add_argument("--reproject", action="store_true",
                         help="Reproject the representative Xi1D blocks with their own "
                              "continuum projection (default: no reprojection, the Xi1D table "
@@ -201,12 +206,16 @@ def compute(args, comm):
     catalogues = read_catalogues(args) if rank == 0 else None
     if comm is not None:
         catalogues = comm.bcast(catalogues, root=0)
-    forests, pixels, orders, _ = catalogues
+    forests, pixels, orders, _, measured = catalogues
     log(f"{len(forests)} forests")
     assigned = None if args.region_pixels is None else np.isin(pixels, args.region_pixels)
 
-    # picca_cf1d table (1DCOR) or pixel-grid table (PIXCOV)
-    xi1d = same_forest_table(args.xi1d, [])
+    # --xi1d table (PIXCOV or 1DCOR), or the pixel-grid table measured on the deltas read
+    if args.xi1d is None and args.region_pixels is not None:
+        log("WARNING: no --xi1d: the same-forest table is measured on the deltas read only, "
+            "not on the survey")
+    xi1d, xi1d_file = same_forest_provider(args, measured, [], write=rank == 0)
+    log(f"same-forest table: {xi1d_file} ({type(xi1d).__name__})")
 
     # Fiducial cosmology and blinding exactly as read_catalogues (and picca_cf).
     blinding = io.read_blinding(args.in_dir, lambda_abs=args.lambda_abs)
@@ -287,8 +296,9 @@ def compute(args, comm):
             {"name": "PROJ", "value": not args.no_project, "comment": "Projected deltas"},
             {"name": "REPROJ", "value": args.reproject,
              "comment": "Representative Xi1D blocks reprojected"},
-            {"name": "XI1D", "value": args.xi1d.name, "comment": "picca_cf1d table"},
-            {"name": "XI1DSHA", "value": file_sha256(args.xi1d),
+            {"name": "XI1D", "value": Path(xi1d_file).name,
+             "comment": "Same-forest covariance table"},
+            {"name": "XI1DSHA", "value": file_sha256(xi1d_file),
              "comment": "SHA-256 of the Xi1D table"},
             {"name": "PAIRRULE", "value": args.pair_rule, "comment": "Pair set"},
             {"name": "NFOREST", "value": len(forests), "comment": "Number of forests"},

@@ -46,7 +46,7 @@ from .leading_terms.auto_correlation import assign_first_forests, leading_auto_c
 from .leading_terms.cross_correlation import assign_cross_forests, leading_cross_covariance
 from .leading_terms.forest_covariance_cache import ForestCovarianceCache
 from .mpi_utils import run_or_abort
-from .pixel_covariance import same_forest_table
+from .pixel_covariance import same_forest_provider
 
 # Variant tag of the Xi1D same-forest covariance in the cache.
 TAG = "xi1d"
@@ -77,8 +77,11 @@ def parse_arguments(cmdargs=None):
     parser.add_argument("--drq", default=None,
                         help="Quasar catalogue; computes the cross-correlation covariance")
     parser.add_argument("--mode", default="sdss", help="Catalogue mode, as picca_xcf")
-    parser.add_argument("--xi1d", type=Path, required=True,
-                        help="picca_cf1d output with the same deltas and rebin factor")
+    parser.add_argument("--xi1d", type=Path, default=None,
+                        help="Same-forest covariance table: picca_wick_cf1d_pixel.py (PIXCOV) "
+                             "or picca_cf1d (1DCOR) output with the same deltas and rebin "
+                             "factor. Default: measured on the deltas read (pixel grid), "
+                             "written to <out>-cf1d-pixel.fits")
     parser.add_argument("--reproject", action="store_true",
                         help="Apply each forest's continuum projection to its Xi1D block "
                              "(recommended; see picca/wick/README.md)")
@@ -186,6 +189,9 @@ def read_catalogues(args):
         Continuum-projection order of every ordered forest.
     quasars : list of Quasar or None
         Quasar catalogue (cross-correlation only).
+    same_forest : tuple (table, PixelGrid) or None
+        Without ``--xi1d``: same-forest pixel-grid table measured on the deltas read
+        (:func:`picca.wick.pixel_covariance.measure_pixel_grid_covariance`).
     """
     # Fiducial cosmology and blinding exactly as picca_cf / picca_xcf.
     blinding = io.read_blinding(args.in_dir, lambda_abs=args.lambda_abs)
@@ -197,8 +203,18 @@ def read_catalogues(args):
         nproc=args.nproc, rebin_factor=args.rebin_factor, z_min_qso=args.z_min_sources,
         z_max_qso=args.z_max_sources, delta_attributes=args.in_attributes,
     )
-    forests, pixels, order = sky_order(forests_from_deltas(data, args.rebin_factor),
-                                       nside=args.nside)
+    unordered = forests_from_deltas(data, args.rebin_factor)
+    same_forest = None
+    if getattr(args, "xi1d", None) is None:
+        from .catalogues import _healpix_values
+        from .factorized_auto import PixelGrid
+        from .pixel_covariance import measure_pixel_grid_covariance
+
+        grid = PixelGrid.from_forests(unordered)
+        table = measure_pixel_grid_covariance(
+            unordered, [delta.delta for delta in _healpix_values(data)], grid)
+        same_forest = (table, grid)
+    forests, pixels, order = sky_order(unordered, nside=args.nside)
     unordered_orders = projection_orders(data)
     orders = [unordered_orders[i] for i in order]
 
@@ -207,7 +223,7 @@ def read_catalogues(args):
         objects, _ = io.read_objects(args.drq, args.nside, args.z_min_obj, args.z_max_obj,
                                      args.z_evol_obj, args.z_ref, cosmo, mode=args.mode)
         quasars = quasars_from_objects(objects)
-    return forests, pixels, orders, quasars
+    return forests, pixels, orders, quasars, same_forest
 
 
 def write_covariance(filename, result, terms, header):
@@ -299,7 +315,7 @@ def compute(args, comm):
     catalogues = read_catalogues(args) if rank == 0 else None
     if comm is not None:
         catalogues = comm.bcast(catalogues, root=0)
-    forests, pixels, orders, quasars = catalogues
+    forests, pixels, orders, quasars, measured = catalogues
     cross = quasars is not None
     log(f"{len(forests)} forests" + (f", {len(quasars)} quasars" if cross else ""))
     assigned = (None if args.region_pixels is None
@@ -313,15 +329,21 @@ def compute(args, comm):
         log("WARNING: Xi1D blocks are not reprojected (--reproject). The survey-averaged "
             "blocks violate the continuum-projection constraints of individual forests, "
             "and the covariance may be indefinite.")
-    # picca_cf1d table (1DCOR) or pixel-grid table (PIXCOV)
-    provider = same_forest_table(
-        args.xi1d, forests, reproject=args.reproject,
-        projection_orders=orders if args.reproject else None,
+    # --xi1d table (PIXCOV or 1DCOR), or the pixel-grid table measured on the deltas read
+    if args.xi1d is None and args.region_pixels is not None:
+        log("WARNING: no --xi1d: the same-forest table is measured on the deltas read only, "
+            "not on the survey")
+    provider, xi1d_file = same_forest_provider(
+        args, measured, forests, reproject=args.reproject,
+        projection_orders=orders if args.reproject else None, write=rank == 0,
     )
+    if comm is not None:
+        comm.Barrier()
+    log(f"same-forest table: {xi1d_file} ({type(provider).__name__})")
     metadata = {
         "provider": type(provider).__name__,
-        "xi1d": str(args.xi1d),
-        "xi1d_sha256": file_sha256(args.xi1d),
+        "xi1d": xi1d_file,
+        "xi1d_sha256": file_sha256(xi1d_file),
         "reproject": args.reproject,
         "rebin_factor": args.rebin_factor,
         "in_dir": str(args.in_dir),
@@ -386,7 +408,8 @@ def compute(args, comm):
             {"name": "PROJ", "value": not args.no_project, "comment": "Projected deltas"},
             {"name": "REPROJ", "value": args.reproject,
              "comment": "Xi1D blocks reprojected per forest"},
-            {"name": "XI1D", "value": args.xi1d.name, "comment": "picca_cf1d table"},
+            {"name": "XI1D", "value": Path(metadata["xi1d"]).name,
+             "comment": "Same-forest covariance table"},
             {"name": "XI1DSHA", "value": metadata["xi1d_sha256"],
              "comment": "SHA-256 of the Xi1D table"},
             {"name": "PAIRRULE", "value": "picca_xcf" if cross else args.pair_rule,

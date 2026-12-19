@@ -352,6 +352,7 @@ def test_cli_defaults():
     assert not args.reproject
     assert args.weight_amplitude == "linear"
     assert args.terms == ["T1", "T2", "T3", "TSX", "TXX"]
+    assert parse_arguments(["--out", "x.fits", "--in-dir", "d", "--nforest", "2"]).xi1d is None
 
 
 def test_gap_classes_require_kept_fraction_off():

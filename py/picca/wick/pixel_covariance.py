@@ -86,6 +86,14 @@ class PixelGridCovariance:
         self._cached = lru_cache(maxsize=cache_size)(self._compute)
 
     @classmethod
+    def from_table(cls, table, grid, forests, *, input_projected, reproject=False,
+                   projection_orders=None, cache_size=2):
+        """Provider from the output of :func:`measure_pixel_grid_covariance`."""
+        return cls(forests, grid, table["VAR"], table["CORR"], table["NVAR"], table["NCORR"],
+                   input_projected=input_projected, reproject=reproject,
+                   projection_orders=projection_orders, cache_size=cache_size)
+
+    @classmethod
     def from_fits(cls, filename, forests, *, input_projected, reproject=False,
                   projection_orders=None, cache_size=2):
         """Read a table written by :func:`write_pixel_grid_covariance`."""
@@ -271,6 +279,58 @@ def write_pixel_grid_covariance(filename, table, grid, *, projected, rebin_facto
         {"name": "ZEVOL", "value": z_evol, "comment": "Weight redshift evolution"},
     ] + list(extra_header or [])
     fitsio.write(str(filename), data, extname=EXTNAME, header=header, clobber=True)
+
+
+def measured_table_path(out):
+    """File of the table measured by the drivers without ``--xi1d``: <out>-cf1d-pixel.fits."""
+    out = str(out)
+    for suffix in (".fits.gz", ".fits"):
+        if out.endswith(suffix):
+            out = out[: -len(suffix)]
+            break
+    return out + "-cf1d-pixel.fits"
+
+
+def same_forest_provider(args, measured, forests, *, reproject=False, projection_orders=None,
+                         cache_size=2, write=False):
+    """Same-forest covariance of the drivers: ``--xi1d`` file, or the measured table.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Driver options (``xi1d``, ``out``, ``no_project``, ``rebin_factor``, ``z_evol``).
+    measured : tuple (table, grid) or None
+        Table measured on the deltas read by the driver (``read_catalogues``), used when
+        ``args.xi1d`` is None.
+    forests, reproject, projection_orders, cache_size
+        As :class:`PixelGridCovariance`.
+    write : bool, default=False
+        Write the measured table to :func:`measured_table_path` (rank 0).
+
+    Returns
+    -------
+    provider : PixelGridCovariance or Xi1DCovariance
+    source : str
+        File name of the table (given or written).
+    """
+    if args.xi1d is not None:
+        return same_forest_table(args.xi1d, forests, reproject=reproject,
+                                 projection_orders=projection_orders,
+                                 cache_size=cache_size), str(args.xi1d)
+    if measured is None:
+        raise ValueError("No --xi1d table and no measured table")
+    table, grid = measured
+    path = measured_table_path(args.out)
+    if write:
+        write_pixel_grid_covariance(
+            path, table, grid, projected=not args.no_project,
+            rebin_factor=args.rebin_factor, z_evol=args.z_evol,
+            extra_header=[{"name": "INDIR", "value": str(args.in_dir)[-68:]}])
+    provider = PixelGridCovariance.from_table(
+        table, grid, forests, input_projected=not args.no_project, reproject=reproject,
+        projection_orders=projection_orders, cache_size=cache_size)
+    provider.source = path
+    return provider, path
 
 
 def same_forest_table(filename, forests, *, reproject=False, projection_orders=None,

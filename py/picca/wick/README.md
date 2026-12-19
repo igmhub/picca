@@ -51,13 +51,28 @@ are excluded, as in `picca_xcf`.
 
 The covariance routines take a callable `covariance(f, f) -> S_f`. S_f is the covariance of the
 analysis pixels of forest f, including the noise and the continuum projection.
-`Xi1DCovariance` builds it from a `picca_cf1d` table:
+
+**Default: pixel-grid table** (`PixelGridCovariance`, `picca.wick.pixel_covariance`):
+
+    S_f[i, j] = sqrt(V[n_i] V[n_j]) R[|n_i − n_j|],
+
+with n the index of the pixel on the common grid of the deltas (linear 2.4 Å for DESI rebinned
+by 3), V the variance per grid pixel and R the correlation per pixel lag, measured on the deltas
+with the estimator weights (`--z-evol`): Σ w w S equals Σ w w δδ at every lag, summed over the
+forests. Without `--xi1d`, `picca_wick_leading.py` and `picca_wick_factorized.py` measure it on
+the deltas they read and write it to `<out>-cf1d-pixel.fits`; `picca_wick_cf1d_pixel.py`
+measures it separately (same reader options), for example once on the survey for runs restricted
+with `--region-pixels`, which would otherwise measure it on their own deltas only.
+
+**picca_cf1d table** (`Xi1DCovariance`, `--xi1d` with a `picca_cf1d` output):
 
     S_f[i, j] = sqrt(V[b_i] V[b_j]) R[|b_i − b_j|],
 
-where V and R are the measured one-dimensional variance and normalized correlation.
+with b the log-wavelength bin. With linear-λ pixels (DESI), one pixel lag falls in bin lags 1
+or 2 depending on λ: on nevis-v0 the lag-1 covariance is ~13% low, the 2-forest terms ~7% low,
+and the factorized total variance 0.94 of the sub-sampling (1.01 with the pixel-grid table).
 
-Requirements:
+Requirements of the picca_cf1d table:
 - Compute the table from the same deltas, with the same rebin factor and projection.
 - Use a log-wavelength bin `--dll` no larger than the pixel spacing. Two pixels of one forest in
   the same Xi1D bin are rejected. For DESI deltas rebinned by 3, the runs used
@@ -90,6 +105,7 @@ negative eigenvalues out of 5000), while the auto covariance was positive defini
 | `pixel_pair_kernels` | numba kernels of the pair geometry and the exact contractions |
 | `exact_covariance` | `auto_covariance`, `cross_covariance`: exact terms on small patches; reference of the tests |
 | `xi1d_covariance` | `Xi1DCovariance` |
+| `pixel_covariance` | `PixelGridCovariance`, `measure_pixel_grid_covariance`, `same_forest_table` |
 | `catalogues` | `forests_from_deltas`, `quasars_from_objects`, `projection_orders`, `sky_order` |
 | `leading_terms/` | sparse pair kernels, `ForestCovarianceCache` (S_f built once, in memory or on disk), serial/MPI auto and cross drivers |
 | `mpi_utils` | fail-fast collectives, cost-balanced work split, reductions |
@@ -105,16 +121,16 @@ drivers run serially.
 ## Usage
 
 ```bash
-# Xi1D of the same deltas (rebin 3, projected), with bins finer than the pixel spacing
-picca_cf1d.py --in-dir deltas/ --out xi1d.fits.gz --rebin-factor 3 --dll 1.625e-4
+# Same-forest table: measured by the drivers without --xi1d, or separately
+picca_wick_cf1d_pixel.py --in-dir deltas/ --rebin-factor 3 --out cf1d_pixel.fits
 
 # Auto-correlation covariance (binning options as picca_cf)
-srun -n 64 picca_wick_leading.py --in-dir deltas/ --xi1d xi1d.fits.gz --reproject \
+srun -n 64 picca_wick_leading.py --in-dir deltas/ --xi1d cf1d_pixel.fits --reproject \
     --rebin-factor 3 --rp-max 200 --rt-max 200 --np 50 --nt 50 --out wick_cf.fits
 
 # Cross-correlation covariance (binning options as picca_xcf)
 srun -n 32 picca_wick_leading.py --in-dir deltas/ --drq catalogue.fits --mode desi \
-    --xi1d xi1d.fits.gz --reproject --rebin-factor 3 --memory-limit-mb 12000 --out wick_xcf.fits
+    --xi1d cf1d_pixel.fits --reproject --rebin-factor 3 --memory-limit-mb 12000 --out wick_xcf.fits
 
 # Use it as the covariance of an exported correlation
 picca_export.py --data cf.fits.gz --dmat dmat.fits.gz --cov wick_cf.fits --out cf_exp.fits.gz
@@ -324,7 +340,7 @@ with gap classes, against 16 rank-hours for the exact terms. For the full survey
 the default classes, 4 × 10⁵ with z_qso classes of 0.05 and about 10⁷ with gap classes.
 
 ```bash
-srun -n 128 -c 2 picca_wick_factorized.py --in-dir deltas/ --xi1d xi1d.fits.gz \
+srun -n 128 -c 2 picca_wick_factorized.py --in-dir deltas/ \
     --rebin-factor 3 --rp-max 200 --rt-max 200 --np 50 --nt 50 --nforest 2 \
     --out wick_cf_factorized.fits
 ```
