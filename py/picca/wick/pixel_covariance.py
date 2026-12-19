@@ -23,6 +23,10 @@ forest length (continuum projection) is averaged over.
 The FITS table (HDU ``PIXCOV``) has columns ``VAR``, ``WVAR``, ``NVAR`` (per grid pixel)
 and ``CORR``, ``WCORR``, ``NCORR`` (per lag, same length), and the header keys
 ``GRIDLOG``, ``ORIGIN``, ``STEP`` (the grid), ``PROJ``, ``REBIN``, ``ZEVOL``.
+
+Command line: ``picca_wick_cf1d_pixel.py`` (:func:`main`) measures the table from the delta
+files, with the reader options of ``picca_wick_factorized.py``; its output is given to
+``--xi1d`` of ``picca_wick_factorized.py`` and ``picca_wick_leading.py``.
 """
 
 from functools import lru_cache
@@ -290,3 +294,69 @@ def same_forest_table(filename, forests, *, reproject=False, projection_orders=N
     return kind.from_fits(filename, forests, input_projected=bool(header["PROJ"]),
                           reproject=reproject, projection_orders=projection_orders,
                           cache_size=cache_size)
+
+
+# --------------------------------------------------------------------------------------
+# Command line
+# --------------------------------------------------------------------------------------
+def main(cmdargs=None):
+    """Measure the pixel-grid table from delta files (``picca_wick_cf1d_pixel.py``).
+
+    Options: those of ``picca_wick_factorized.py`` that read the deltas (``--in-dir``,
+    ``--in-attributes``, ``--rebin-factor``, ``--z-evol``, ``--nspec``, ``--no-project``,
+    ``--nproc``, fiducial cosmology ...) and ``--out``, plus ``--subset all|even|odd``
+    (forests of even or odd TARGETID only, for split checks). ``--xi1d`` is not needed.
+    """
+    import argparse
+    import sys
+    import time
+
+    from picca import constants, io
+
+    from .catalogues import _healpix_values, forests_from_deltas
+    from .factorized_auto import PixelGrid
+    from .run_factorized import parse_arguments
+
+    start = time.perf_counter()
+
+    def log(message):
+        print(f"[{time.perf_counter() - start:7.1f} s] {message}", flush=True)
+
+    extra = argparse.ArgumentParser(add_help=False)
+    extra.add_argument("--subset", choices=("all", "even", "odd"), default="all",
+                       help="Forests with even / odd TARGETID only")
+    cmdargs = sys.argv[1:] if cmdargs is None else list(cmdargs)
+    options, rest = extra.parse_known_args(cmdargs)
+    if "--xi1d" not in rest:
+        rest += ["--xi1d", "unused"]
+    if "--nforest" not in rest:
+        rest += ["--nforest", "2"]
+    args = parse_arguments(rest)
+
+    blinding = io.read_blinding(args.in_dir, lambda_abs=args.lambda_abs)
+    cosmo = constants.Cosmo(Om=args.fid_Om, Or=args.fid_Or, Ok=args.fid_Ok, wl=args.fid_wl,
+                            blinding=blinding)
+    data, _, _, _ = io.read_deltas(
+        args.in_dir, args.nside, constants.ABSORBER_IGM[args.lambda_abs], args.z_evol,
+        args.z_ref, cosmo, max_num_spec=args.nspec, no_project=args.no_project,
+        nproc=args.nproc, rebin_factor=args.rebin_factor, z_min_qso=args.z_min_sources,
+        z_max_qso=args.z_max_sources, delta_attributes=args.in_attributes)
+    deltas = _healpix_values(data)
+    forests = forests_from_deltas(deltas, args.rebin_factor)
+    grid = PixelGrid.from_forests(forests)
+    if options.subset != "all":
+        parity = 0 if options.subset == "even" else 1
+        keep = [n for n, f in enumerate(forests) if int(f.targetid) % 2 == parity]
+        deltas = [deltas[n] for n in keep]
+        forests = [forests[n] for n in keep]
+    log(f"read {len(forests)} forests ({options.subset}); grid {grid}")
+    table = measure_pixel_grid_covariance(forests, [d.delta for d in deltas], grid)
+    log(f"{len(table['VAR'])} grid pixels; R(1..6) = {np.round(table['CORR'][1:7], 4)}")
+    write_pixel_grid_covariance(
+        args.out, table, grid, projected=not args.no_project,
+        rebin_factor=args.rebin_factor, z_evol=args.z_evol,
+        extra_header=[{"name": "NSPEC", "value": len(forests)},
+                      {"name": "SUBSET", "value": options.subset},
+                      {"name": "INDIR", "value": str(args.in_dir)[-68:]}])
+    log(f"wrote {args.out}")
+    return 0

@@ -54,6 +54,7 @@ picca = [
 "picca_export.py" = "picca.bin.picca_export:main"
 "picca_wick_leading.py" = "picca.wick.run_leading_terms:main"
 "picca_wick_factorized.py" = "picca.wick.run_factorized:main"
+"picca_wick_cf1d_pixel.py" = "picca.wick.pixel_covariance:main"
 # Distortion
 "picca_dmat.py" = "picca.bin.picca_dmat:main"
 "picca_xdmat.py" = "picca.bin.picca_xdmat:main"
