@@ -22,7 +22,7 @@ from picca.wick.factorized_three_forest import (
     three_forest_kernel,
 )
 
-from .test_factorized_auto import LYA, ORIGIN, STEP, distances, shape, xi1d_table
+from .test_factorized_auto import LYA, ORIGIN, STEP, distances, shape, pixel_table
 
 SPACING = 1e-3  # lattice spacing of the synthetic forests, radians
 
@@ -183,7 +183,7 @@ def test_exact_when_xi_has_no_transverse_dependence(gamma):
     binning = Binning(np.linspace(0, 60, 16), np.linspace(0, 40, 11), folded=True)
     xi = toy_xi(gamma, transverse_dependence=False)
     neighbours = SkyNeighbours(forests, 40.0)
-    xi1d_forests = xi1d_table(forests)
+    xi1d_forests = pixel_table(forests)
     exact = exact_three_forest_numerator(forests, lambda i: xi1d_forests(i, i), xi, binning,
                                          LYA, neighbours)
     assert np.abs(exact).max() > 0
@@ -191,7 +191,7 @@ def test_exact_when_xi_has_no_transverse_dependence(gamma):
     grid = PixelGrid.from_forests(forests)
     weight_model = WeightModel(forests, grid)
     factorized, diagnostics = factorized_three_forest_numerator(
-        forests, orders, xi1d_table(), xi, binning, distances, LYA, neighbours=neighbours,
+        forests, orders, pixel_table(), xi, binning, distances, LYA, neighbours=neighbours,
         grid=grid, weight_model=weight_model, theta_grid=centred_grid(forests),
         ring_step=0.5)
     assert diagnostics["n_classes"] == 1
@@ -207,12 +207,12 @@ def test_azimuthal_average_is_close_on_a_lattice():
     binning = Binning(np.linspace(0, 60, 16), np.linspace(0, 40, 11), folded=True)
     xi = toy_xi(0.0)
     neighbours = SkyNeighbours(forests, 40.0)
-    xi1d_forests = xi1d_table(forests)
+    xi1d_forests = pixel_table(forests)
     exact = exact_three_forest_numerator(forests, lambda i: xi1d_forests(i, i), xi, binning,
                                          LYA, neighbours)
     grid = PixelGrid.from_forests(forests)
     factorized, _ = factorized_three_forest_numerator(
-        forests, orders, xi1d_table(), xi, binning, distances, LYA, neighbours=neighbours,
+        forests, orders, pixel_table(), xi, binning, distances, LYA, neighbours=neighbours,
         grid=grid, weight_model=WeightModel(forests, grid), theta_grid=centred_grid(forests),
         ring_step=0.5)
     ratio = np.sum(factorized) / np.sum(exact)
@@ -229,10 +229,10 @@ def test_driver_adds_the_three_forest_term():
     neighbours = SkyNeighbours(forests, 40.0)
     theta = centred_grid(forests)
     options = {"xi": xi, "theta_grid": theta, "ring_step": 0.5}
-    full = factorized_auto_covariance(forests, orders, xi1d_table(), binning, distances, LYA,
+    full = factorized_auto_covariance(forests, orders, pixel_table(), binning, distances, LYA,
                                       neighbours=neighbours, theta_grid=theta,
                                       terms=("T1", "T2", "T3", "TSX"), three_forest=options)
-    only = factorized_auto_covariance(forests, orders, xi1d_table(), binning, distances, LYA,
+    only = factorized_auto_covariance(forests, orders, pixel_table(), binning, distances, LYA,
                                       neighbours=neighbours, theta_grid=theta,
                                       terms=("TSX",), three_forest=options)
     assert set(full["terms"]) == {"T1", "T2", "T3", "TSX"}
@@ -242,7 +242,7 @@ def test_driver_adds_the_three_forest_term():
     assert_allclose(only["terms"]["TSX"][valid], full["terms"]["TSX"][valid])
     assert np.any(full["terms"]["TSX"][valid] != 0)
     with pytest.raises(ValueError):
-        factorized_auto_covariance(forests, orders, xi1d_table(), binning, distances, LYA,
+        factorized_auto_covariance(forests, orders, pixel_table(), binning, distances, LYA,
                                    neighbours=neighbours, terms=("TSX",))
 
 
@@ -257,7 +257,7 @@ def test_three_forest_term_with_mean_coverage():
     neighbours = SkyNeighbours(forests, 40.0)
     theta = centred_grid(forests)
     options = {"xi": toy_xi(3.8), "theta_grid": theta, "ring_step": 0.5}
-    results = [factorized_auto_covariance(forests, orders, xi1d_table(), binning, distances,
+    results = [factorized_auto_covariance(forests, orders, pixel_table(), binning, distances,
                                           LYA, neighbours=neighbours, theta_grid=theta,
                                           terms=("T1", "TSX"), three_forest=options,
                                           kept_fraction=not mc, mean_coverage=mc)
@@ -286,18 +286,14 @@ def masked_lattice(n_side, missing):
 def test_mean_coverage_exact_with_common_masks(gamma):
     """Identical masked forests, ξ(r∥) only, no reprojection: mean coverage is exact (the
     kept fraction is not: it spreads the masks over the representative)."""
-    from picca.wick.xi1d_covariance import Xi1DCovariance
-
     missing = (12, 13, 14, 30)
     forests = masked_lattice(4, missing)
     orders = [1] * len(forests)
     binning = Binning(np.linspace(0, 60, 16), np.linspace(0, 40, 11), folded=True)
     xi = toy_xi(gamma, transverse_dependence=False)
     neighbours = SkyNeighbours(forests, 40.0)
-    table = xi1d_table()
-    blocks = Xi1DCovariance(forests, table.log_lambda_min, table.delta_log_lambda,
-                            table.variance, table.correlation, table.variance_pairs,
-                            table.correlation_pairs, input_projected=True, cache_size=64)
+    table = pixel_table()
+    blocks = pixel_table(forests, reproject=False)
     exact = exact_three_forest_numerator(forests, lambda i: blocks(i, i), xi, binning, LYA,
                                          neighbours)
     grid = PixelGrid.from_forests(forests)
@@ -317,8 +313,6 @@ def test_mean_coverage_exact_with_common_masks(gamma):
 def test_mean_coverage_with_central_subset():
     """Mean coverage with central forests restricted by ``assigned``, a z_qso class left
     without central forests: exact for ξ(r∥) only (it raised before)."""
-    from picca.wick.xi1d_covariance import Xi1DCovariance
-
     from dataclasses import replace
 
     forests = masked_lattice(4, (12, 13, 14, 30))
@@ -329,10 +323,8 @@ def test_mean_coverage_with_central_subset():
     binning = Binning(np.linspace(0, 60, 16), np.linspace(0, 40, 11), folded=True)
     xi = toy_xi(3.8, transverse_dependence=False)
     neighbours = SkyNeighbours(forests, 40.0)
-    table = xi1d_table()
-    blocks = Xi1DCovariance(forests, table.log_lambda_min, table.delta_log_lambda,
-                            table.variance, table.correlation, table.variance_pairs,
-                            table.correlation_pairs, input_projected=True, cache_size=64)
+    table = pixel_table()
+    blocks = pixel_table(forests, reproject=False)
     exact = exact_three_forest_numerator(forests, lambda i: blocks(i, i), xi, binning, LYA,
                                          neighbours, centres=np.flatnonzero(assigned))
     grid = PixelGrid.from_forests(forests)
@@ -365,7 +357,7 @@ def test_mean_coverage_requires_kept_fraction_off():
     grid = PixelGrid.from_forests(forests)
     with pytest.raises(ValueError, match="kept_fraction"):
         factorized_three_forest_numerator(
-            forests, [1] * 4, xi1d_table(), toy_xi(), Binning(np.linspace(0, 60, 16),
+            forests, [1] * 4, pixel_table(), toy_xi(), Binning(np.linspace(0, 60, 16),
                                                               np.linspace(0, 40, 11)),
             distances, LYA, neighbours=SkyNeighbours(forests, 40.0), grid=grid,
             weight_model=WeightModel(forests, grid), mean_coverage=True)

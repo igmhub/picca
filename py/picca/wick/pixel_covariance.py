@@ -106,8 +106,10 @@ class PixelGridCovariance:
             table = hdul[EXTNAME].read()
         if "PROJ" in header and bool(header["PROJ"]) != input_projected:
             raise ValueError("Projection declaration disagrees with the table metadata")
+        rebin = header.get("REBIN")
+        rebin = None if rebin is None or rebin < 0 else rebin
         for forest in forests:
-            if forest.rebin_factor is not None and forest.rebin_factor != header.get("REBIN"):
+            if forest.rebin_factor is not None and forest.rebin_factor != rebin:
                 raise ValueError("Table and forest rebin factors differ")
         grid = PixelGrid(bool(header["GRIDLOG"]), float(header["ORIGIN"]), float(header["STEP"]))
         result = cls(forests, grid, table["VAR"], table["CORR"], table["NVAR"],
@@ -275,7 +277,8 @@ def write_pixel_grid_covariance(filename, table, grid, *, projected, rebin_facto
         {"name": "ORIGIN", "value": float(grid.origin), "comment": "Grid pixel 0 (A or log10 A)"},
         {"name": "STEP", "value": float(grid.step), "comment": "Grid step (A or log10 A)"},
         {"name": "PROJ", "value": bool(projected), "comment": "Projected deltas"},
-        {"name": "REBIN", "value": rebin_factor},
+        {"name": "REBIN", "value": -1 if rebin_factor is None else rebin_factor,
+         "comment": "Delta rebin factor (-1: none)"},
         {"name": "ZEVOL", "value": z_evol, "comment": "Weight redshift evolution"},
     ] + list(extra_header or [])
     fitsio.write(str(filename), data, extname=EXTNAME, header=header, clobber=True)
@@ -309,7 +312,7 @@ def same_forest_provider(args, measured, forests, *, reproject=False, projection
 
     Returns
     -------
-    provider : PixelGridCovariance or Xi1DCovariance
+    provider : PixelGridCovariance
     source : str
         File name of the table (given or written).
     """
@@ -335,25 +338,27 @@ def same_forest_provider(args, measured, forests, *, reproject=False, projection
 
 def same_forest_table(filename, forests, *, reproject=False, projection_orders=None,
                       cache_size=2):
-    """Open a same-forest covariance table of either format.
+    """Open a pixel-grid same-forest table (HDU ``PIXCOV``).
 
-    A ``PIXCOV`` table (:class:`PixelGridCovariance`) or a ``picca_cf1d`` ``1DCOR`` table
-    (:class:`picca.wick.Xi1DCovariance`); the projection convention is read from ``PROJ``.
+    The projection convention is read from ``PROJ``. ``picca_cf1d`` tables (HDU ``1DCOR``)
+    are rejected: their log-wavelength bin lags alias the pixel lags of linear-λ deltas.
     """
     import fitsio
 
-    from .xi1d_covariance import Xi1DCovariance
-
     with fitsio.FITS(str(filename)) as hdul:
         names = [hdu.get_extname() for hdu in hdul]
-        extname = EXTNAME if EXTNAME in names else "1DCOR"
-        header = hdul[extname].read_header()
+        if EXTNAME not in names:
+            raise ValueError(
+                f"{filename} is not a pixel-grid same-forest table (no {EXTNAME} HDU). "
+                "picca_cf1d tables are not supported: omit --xi1d to measure the table on "
+                "the deltas, or measure it with picca_wick_cf1d_pixel.py")
+        header = hdul[EXTNAME].read_header()
     if "PROJ" not in header:
         raise ValueError(f"{filename}: table without PROJ key")
-    kind = PixelGridCovariance if extname == EXTNAME else Xi1DCovariance
-    return kind.from_fits(filename, forests, input_projected=bool(header["PROJ"]),
-                          reproject=reproject, projection_orders=projection_orders,
-                          cache_size=cache_size)
+    return PixelGridCovariance.from_fits(filename, forests, input_projected=bool(header["PROJ"]),
+                                         reproject=reproject,
+                                         projection_orders=projection_orders,
+                                         cache_size=cache_size)
 
 
 # --------------------------------------------------------------------------------------

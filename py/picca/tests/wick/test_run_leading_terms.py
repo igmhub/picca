@@ -1,6 +1,6 @@
 """End-to-end tests of ``picca_wick_leading.py`` on the picca test deltas.
 
-The Xi1D tables are computed with ``picca_cf1d`` from the same deltas. Checks:
+The same-forest tables are measured by the driver (pixel grid) unless given. Checks:
 
 - the output weights ``WE`` equal the total weights of ``picca_cf`` / ``picca_xcf`` run
   with the same options;
@@ -22,7 +22,9 @@ from numpy.testing import assert_allclose, assert_array_equal
 import picca.cf
 from picca.bin import picca_cf, picca_cf1d, picca_export
 from picca.tests.wick.test_catalogues import read_test_deltas
-from picca.wick import Binning, Xi1DCovariance, auto_covariance, forests_from_deltas, sky_order
+from picca.wick import (Binning, PixelGridCovariance, auto_covariance, forests_from_deltas,
+                        sky_order)
+from picca.wick.pixel_covariance import measured_table_path
 from picca.wick.run_leading_terms import main
 
 DATA = Path(__file__).resolve().parents[1] / "data"
@@ -67,13 +69,11 @@ def auto_run(tmp_path_factory):
         ``xi1d``, ``cov`` and ``pixels``.
     """
     directory = tmp_path_factory.mktemp("wick_auto")
-    # Xi1D bins finer than the rebinned pixel spacing, so that no two pixels of a
-    # forest share a bin.
-    xi1d = run_xi1d(directory / "xi1d.fits.gz", DELTAS / "Delta_LYA_image",
-                    ["--rebin-factor", "3", "--dll", "1e-4"])
-    paths = {"xi1d": xi1d, "cov": directory / "cov.fits", "pixels": directory / "pixels"}
+    # no --xi1d: the driver measures the pixel-grid table and writes it next to the output
+    paths = {"cov": directory / "cov.fits", "pixels": directory / "pixels"}
+    paths["xi1d"] = Path(measured_table_path(paths["cov"]))
     main(["--in-dir", f"{DELTAS / 'Delta_LYA_image'}/", "--in-attributes", ATTRIBUTES,
-          "--rebin-factor", "3", "--xi1d", str(xi1d), "--out", str(paths["cov"]),
+          "--rebin-factor", "3", "--out", str(paths["cov"]),
           "--per-pixel-output", str(paths["pixels"])] + AUTO_BINNING)
     paths["directory"] = directory
     return paths
@@ -118,7 +118,7 @@ def test_auto_output(auto_run):
 def test_auto_matches_exact_covariance(auto_run):
     """The MPI-capable driver equals the exact covariance on the same forests."""
     forests, _, _ = sky_order(forests_from_deltas(read_test_deltas(), rebin_factor=3))
-    provider = Xi1DCovariance.from_fits(auto_run["xi1d"], forests, input_projected=True)
+    provider = PixelGridCovariance.from_fits(auto_run["xi1d"], forests, input_projected=True)
     binning = Binning(np.linspace(0, 60, 16), np.linspace(0, 60, 16))
     exact = auto_covariance(forests, provider, binning)
     covariance = fitsio.read(str(auto_run["cov"]), ext="COV")["CO"]
@@ -128,10 +128,9 @@ def test_auto_matches_exact_covariance(auto_run):
 
 def test_cross_output(tmp_path):
     """Cross covariance: terms, header and weights against the picca_xcf test output."""
-    xi1d = run_xi1d(tmp_path / "xi1d.fits.gz", DELTAS / "Delta_LYA", [])
     output = tmp_path / "xcov.fits"
     main(["--in-dir", f"{DELTAS / 'Delta_LYA'}/", "--in-attributes", ATTRIBUTES,
-          "--drq", str(DELTAS / "cat.fits"), "--z-evol-obj", "1", "--xi1d", str(xi1d),
+          "--drq", str(DELTAS / "cat.fits"), "--z-evol-obj", "1",
           "--out", str(output)] + CROSS_BINNING)
     with fitsio.FITS(str(output)) as hdul:
         header = hdul["COV"].read_header()
@@ -145,11 +144,11 @@ def test_cross_output(tmp_path):
     assert_allclose(table["WE"], picca_weights, rtol=1e-12)
 
 
-def test_rejects_unresolved_xi1d_bins(tmp_path):
-    """A Xi1D grid coarser than the pixel spacing is rejected, not silently merged."""
+def test_rejects_picca_cf1d_table(tmp_path):
+    """A picca_cf1d table is refused by the driver."""
     xi1d = run_xi1d(tmp_path / "xi1d.fits.gz", DELTAS / "Delta_LYA_image",
-                    ["--rebin-factor", "3"])
-    with pytest.raises(ValueError, match="share a Xi1D bin"):
+                    ["--rebin-factor", "3", "--dll", "1e-4"])
+    with pytest.raises(ValueError, match="picca_cf1d tables are not supported"):
         main(["--in-dir", f"{DELTAS / 'Delta_LYA_image'}/", "--in-attributes", ATTRIBUTES,
               "--rebin-factor", "3", "--xi1d", str(xi1d), "--out", str(tmp_path / "c.fits")]
              + AUTO_BINNING)

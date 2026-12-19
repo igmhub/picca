@@ -15,8 +15,8 @@ pixel_pair_kernels
     Numba kernels of the pixel-pair geometry and of the exact contractions.
 exact_covariance
     Exact leading terms on small patches; definition of the terms and test reference.
-xi1d_covariance
-    Same-forest pixel covariance from the ``picca_cf1d`` tables.
+pixel_covariance
+    Same-forest pixel covariance measured on the pixel grid of the deltas.
 catalogues
     Conversion of picca deltas and quasars; sky ordering of the forests.
 leading_terms
@@ -51,7 +51,6 @@ from .exact_covariance import (
     cross_covariance,
 )
 from .pixel_covariance import PixelGridCovariance, same_forest_table
-from .xi1d_covariance import Xi1DCovariance
 
 __all__ = [
     "AUTO_TERMS",
@@ -61,7 +60,6 @@ __all__ = [
     "Forest",
     "Quasar",
     "SkyNeighbours",
-    "Xi1DCovariance",
     "PixelGridCovariance",
     "same_forest_table",
     "auto_covariance",

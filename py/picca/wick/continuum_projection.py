@@ -3,7 +3,7 @@
 Picca removes from every forest the weighted mean and, for order 1, the weighted
 log-wavelength slope of the deltas (``picca.data.Delta.project``). The same projector
 P_f acts on the pixel covariance of a forest as P_f S_f P_f^T. It is used by the
-Xi1D same-forest provider and by the tests of projected covariances.
+same-forest provider and by the tests of projected covariances.
 """
 
 import numpy as np

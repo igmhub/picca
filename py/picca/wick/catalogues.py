@@ -45,7 +45,7 @@ def forests_from_deltas(deltas, rebin_factor=None):
         HEALPix order.
     rebin_factor : int, optional
         Rebin factor used by the reader, recorded in every forest and checked against
-        the ``REBIN`` key of the Xi1D table. Default None (unrecorded).
+        the ``REBIN`` key of the same-forest table. Default None (unrecorded).
 
     Returns
     -------
@@ -94,7 +94,7 @@ def projection_orders(deltas):
     orders : list of int
         ``Delta.order`` (0 or 1) of every delta, in the order of
         :func:`forests_from_deltas`. Use it as ``projection_orders`` of
-        :class:`picca.wick.Xi1DCovariance`.
+        :class:`picca.wick.PixelGridCovariance`.
 
     Raises
     ------

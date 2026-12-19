@@ -2,7 +2,7 @@
 
 The leading terms (T1-T3, see ``picca/wick/README.md``) are a sum over forest pairs (f, g)
 of contractions of the same-forest covariances S_f, S_g with the estimator weights
-w_ij = w_i w_j. With the Xi1D model, S_f depends only on the wavelengths of the pixels
+w_ij = w_i w_j. With the survey-averaged table, S_f depends only on the wavelengths of the pixels
 of f. This module also replaces the weights of each forest by
 
     w_i ≈ a_f mw(λ_i),
@@ -562,7 +562,7 @@ class RepresentativeForests:
     ----------
     classes : ForestClasses
     weights : WeightModel
-    xi1d : Xi1DCovariance or PixelGridCovariance
+    xi1d : PixelGridCovariance
         Same-forest covariance table (its forests are not used): ``supported`` and
         ``block``.
     distances : callable
@@ -570,12 +570,12 @@ class RepresentativeForests:
     lambda_abs : float
         Rest-frame wavelength of the absorber, Angstrom.
     reproject : bool
-        Reproject the Xi1D blocks with the representative weights (as ``--reproject``).
+        Reproject the same-forest blocks with the representative weights (as ``--reproject``).
     coverage : CoverageShapes, optional
         Mean-coverage model: the representative pixels and estimator weights are those of
         the class mean mw1_C (also used to reproject S) instead of ``classes.pixels`` and
         ``weights.shape``; the S block is multiplied element-wise by the pair moments M_C
-        and the numerator weights are 1. The Xi1D correlation is set to 0 at lags without
+        and the numerator weights are 1. The correlation is set to 0 at lags without
         measured pairs (longer than any forest; M_C = 0 there).
     """
 
@@ -753,8 +753,8 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
         Identical ordered catalogue on all ranks.
     orders : sequence of int
         Continuum-projection order of every forest.
-    xi1d : Xi1DCovariance
-        Xi1D table; only its table and grid are used.
+    xi1d : PixelGridCovariance
+        Same-forest table (its forests are not used).
     binning : Binning
         Folded estimator binning.
     distances : callable
@@ -765,7 +765,7 @@ def factorized_auto_covariance(forests, orders, xi1d, binning, distances, lambda
     neighbours : SkyNeighbours
         Angular index of ``forests``.
     reproject : bool, default=True
-        Reproject the representative Xi1D blocks (as ``--reproject``).
+        Reproject the representative same-forest blocks (as ``--reproject``).
     theta_grid : ThetaGrid, optional
         Default: hybrid grid (0.0025 deg to 0.1 deg, 0.01 deg beyond) up to the largest
         separation allowed by the transverse range.

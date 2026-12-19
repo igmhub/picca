@@ -2,8 +2,9 @@
 
 Entry point ``picca_wick_leading.py``. The deltas, and for the cross-correlation the
 quasar catalogue, are read with the picca readers and the options of ``picca_cf`` /
-``picca_xcf``. The same-forest pixel covariances S_f are built from a ``picca_cf1d``
-table (:class:`picca.wick.Xi1DCovariance`). The leading Wick terms are then evaluated
+``picca_xcf``. The same-forest pixel covariances S_f are built from the pixel-grid
+table (:class:`picca.wick.PixelGridCovariance`), measured on the deltas read unless
+``--xi1d`` gives one. The leading Wick terms are then evaluated
 serially or with MPI: T1-T3 for the auto-correlation, T1-T4 for the cross-correlation
 at a fixed quasar catalogue.
 
@@ -48,7 +49,7 @@ from .leading_terms.forest_covariance_cache import ForestCovarianceCache
 from .mpi_utils import run_or_abort
 from .pixel_covariance import same_forest_provider
 
-# Variant tag of the Xi1D same-forest covariance in the cache.
+# Variant tag of the same-forest covariance in the cache.
 TAG = "xi1d"
 
 
@@ -79,11 +80,10 @@ def parse_arguments(cmdargs=None):
     parser.add_argument("--mode", default="sdss", help="Catalogue mode, as picca_xcf")
     parser.add_argument("--xi1d", type=Path, default=None,
                         help="Same-forest covariance table: picca_wick_cf1d_pixel.py (PIXCOV) "
-                             "or picca_cf1d (1DCOR) output with the same deltas and rebin "
-                             "factor. Default: measured on the deltas read (pixel grid), "
+                             "output with the same deltas and rebin factor. Default: measured on the deltas read (pixel grid), "
                              "written to <out>-cf1d-pixel.fits")
     parser.add_argument("--reproject", action="store_true",
-                        help="Apply each forest's continuum projection to its Xi1D block "
+                        help="Apply each forest's continuum projection to its same-forest block "
                              "(recommended; see picca/wick/README.md)")
 
     parser.add_argument("--rp-min", type=float, default=None,
@@ -112,9 +112,9 @@ def parse_arguments(cmdargs=None):
     parser.add_argument("--fid-Ok", type=float, default=0.0, help="Fiducial Omega_k")
     parser.add_argument("--fid-wl", type=float, default=-1.0, help="Fiducial w")
     parser.add_argument("--no-project", action="store_true",
-                        help="Do not project the deltas (must match the Xi1D table)")
+                        help="Do not project the deltas (must match the --xi1d table)")
     parser.add_argument("--rebin-factor", type=int, default=None,
-                        help="Rebin factor of the deltas (must match the Xi1D table)")
+                        help="Rebin factor of the deltas (must match the --xi1d table)")
     parser.add_argument("--nside", type=int, default=16, help="HEALPix nside of the pixels")
     parser.add_argument("--nspec", type=int, default=None, help="Maximum number of spectra")
     parser.add_argument("--nproc", type=int, default=1,
@@ -321,12 +321,11 @@ def compute(args, comm):
     assigned = (None if args.region_pixels is None
                 else np.isin(pixels, args.region_pixels))
 
-    # Same-forest covariances from Xi1D. The input projection is the PROJ key of the
-    # table; picca_cf1d writes it.
+    # Same-forest covariances; the input projection is the PROJ key of the table.
     import fitsio
 
     if not args.reproject:
-        log("WARNING: Xi1D blocks are not reprojected (--reproject). The survey-averaged "
+        log("WARNING: same-forest blocks are not reprojected (--reproject). The survey-averaged "
             "blocks violate the continuum-projection constraints of individual forests, "
             "and the covariance may be indefinite.")
     # --xi1d table (PIXCOV or 1DCOR), or the pixel-grid table measured on the deltas read
@@ -407,11 +406,11 @@ def compute(args, comm):
              "comment": "Delta rebin factor (-1: none)"},
             {"name": "PROJ", "value": not args.no_project, "comment": "Projected deltas"},
             {"name": "REPROJ", "value": args.reproject,
-             "comment": "Xi1D blocks reprojected per forest"},
+             "comment": "Same-forest blocks reprojected per forest"},
             {"name": "XI1D", "value": Path(metadata["xi1d"]).name,
              "comment": "Same-forest covariance table"},
             {"name": "XI1DSHA", "value": metadata["xi1d_sha256"],
-             "comment": "SHA-256 of the Xi1D table"},
+             "comment": "SHA-256 of the same-forest table"},
             {"name": "PAIRRULE", "value": "picca_xcf" if cross else args.pair_rule,
              "comment": "Pair set"},
             {"name": "NFOREST", "value": len(forests), "comment": "Number of forests"},

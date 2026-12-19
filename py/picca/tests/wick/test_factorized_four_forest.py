@@ -131,7 +131,7 @@ def test_driver_adds_the_four_forest_term():
     from picca.wick import SkyNeighbours
     from picca.wick.factorized_auto import factorized_auto_covariance
 
-    from .test_factorized_auto import LYA, distances, xi1d_table
+    from .test_factorized_auto import LYA, distances, pixel_table
     from .test_factorized_three_forest import centred_grid, lattice, toy_xi
 
     forests = lattice(4)
@@ -141,10 +141,10 @@ def test_driver_adds_the_four_forest_term():
     neighbours = SkyNeighbours(forests, 40.0)
     theta = centred_grid(forests)
     options = {"xi": xi, "z_step": 10.0, "nside": 4}
-    full = factorized_auto_covariance(forests, orders, xi1d_table(), binning, distances, LYA,
+    full = factorized_auto_covariance(forests, orders, pixel_table(), binning, distances, LYA,
                                       neighbours=neighbours, theta_grid=theta,
                                       terms=("T1", "TXX"), four_forest=options)
-    only = factorized_auto_covariance(forests, orders, xi1d_table(), binning, distances, LYA,
+    only = factorized_auto_covariance(forests, orders, pixel_table(), binning, distances, LYA,
                                       neighbours=neighbours, theta_grid=theta,
                                       terms=("TXX",), four_forest=options)
     assert set(full["terms"]) == {"T1", "TXX"}
@@ -160,5 +160,5 @@ def test_driver_adds_the_four_forest_term():
     np.testing.assert_allclose(only["terms"]["TXX"][valid], expected[valid], rtol=1e-10)
     assert full["diagnostics"]["four_forest"]["omega_eff"] == pytest.approx(omega)
     with pytest.raises(ValueError):
-        factorized_auto_covariance(forests, orders, xi1d_table(), binning, distances, LYA,
+        factorized_auto_covariance(forests, orders, pixel_table(), binning, distances, LYA,
                                    neighbours=neighbours, terms=("TXX",))

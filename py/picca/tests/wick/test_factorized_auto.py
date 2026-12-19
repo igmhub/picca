@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from picca.wick import Binning, Forest, SkyNeighbours, Xi1DCovariance
+from picca.wick import Binning, Forest, PixelGridCovariance, SkyNeighbours
 from picca.wick.factorized_auto import (
     DEFAULT_MASK_FRACTION_EDGES,
     CoverageShapes,
@@ -32,18 +32,22 @@ def shape(lam):
     return 1.0 + 0.5 * np.sin(lam / 40.0)
 
 
-def xi1d_table(forests=()):
-    """Synthetic Xi1D table covering 3500-4000 A."""
-    n_bin = 600
-    log_lambda_min, dll = np.log10(3500.0), 1e-4
-    lag = np.arange(n_bin)
-    variance = 0.3 + 0.1 * np.cos(lag / 50.0)
-    correlation = np.exp(-lag / 8.0) * np.cos(lag / 15.0)
-    pairs = np.ones(n_bin)
+def pixel_table(forests=(), reproject=None):
+    """Synthetic pixel-grid same-forest table on the grid of the synthetic forests.
+
+    reproject defaults to True when forests are given (exact references), as the
+    factorized runs of these tests.
+    """
+    n_grid = 600
+    lag = np.arange(n_grid)
+    variance = 0.3 + 0.1 * np.cos(lag / 30.0)
+    correlation = np.exp(-lag / 5.0) * np.cos(lag / 9.0)
+    pairs = np.ones(n_grid)
+    reproject = bool(forests) if reproject is None else reproject
     orders = [1] * len(forests)
-    return Xi1DCovariance(forests, log_lambda_min, dll, variance, correlation, pairs, pairs,
-                          input_projected=True, reproject=bool(forests),
-                          projection_orders=orders if forests else None, cache_size=64)
+    return PixelGridCovariance(forests, PixelGrid(False, ORIGIN, STEP), variance, correlation,
+                               pairs, pairs, input_projected=True, reproject=reproject,
+                               projection_orders=orders if reproject else None, cache_size=64)
 
 
 def make_forest(index, first, last, gap=0, missing=()):
@@ -159,11 +163,11 @@ def test_exact_for_representative_catalogue(missing):
     catalogue has a gapped forest, its own representative only with gap classes."""
     forests = catalogue(missing)
     binning = Binning(np.arange(0, 61, 6.0), np.arange(0, 41, 8.0))
-    exact_provider = xi1d_table(forests)
+    exact_provider = pixel_table(forests)
     reference = auto_covariance_leading(forests, exact_provider, binning,
                                         return_numerators=False)
     result = factorized_auto_covariance(
-        forests, [1] * len(forests), xi1d_table(), binning, distances, LYA,
+        forests, [1] * len(forests), pixel_table(), binning, distances, LYA,
         neighbours=SkyNeighbours(forests, 40.0), reproject=True,
         theta_grid=centred_grid(len(forests)), pair_rule="index", lambda_class_step=10.0,
         **GAPS)
@@ -184,9 +188,9 @@ def test_theta_rounding_changes_result():
     shifted = ThetaGrid(np.concatenate([[0.0], (np.arange(len(forests)) + 0.9) * DELTA]))
     common = dict(neighbours=SkyNeighbours(forests, 40.0), reproject=True, pair_rule="index",
                   lambda_class_step=10.0)
-    a = factorized_auto_covariance(forests, [1] * 8, xi1d_table(), binning, distances, LYA,
+    a = factorized_auto_covariance(forests, [1] * 8, pixel_table(), binning, distances, LYA,
                                    theta_grid=centred_grid(8), **common)
-    b = factorized_auto_covariance(forests, [1] * 8, xi1d_table(), binning, distances, LYA,
+    b = factorized_auto_covariance(forests, [1] * 8, pixel_table(), binning, distances, LYA,
                                    theta_grid=shifted, **common)
     assert not np.allclose(a["weights"], b["weights"])
 
@@ -213,7 +217,7 @@ def run(forests, **options):
     """Factorized covariance of the synthetic catalogues (θ at the pair separations)."""
     binning = Binning(np.arange(0, 61, 6.0), np.arange(0, 41, 8.0))
     return factorized_auto_covariance(
-        forests, [1] * len(forests), xi1d_table(), binning, distances, LYA,
+        forests, [1] * len(forests), pixel_table(), binning, distances, LYA,
         neighbours=SkyNeighbours(forests, 40.0), reproject=True,
         theta_grid=centred_grid(len(forests)), pair_rule="index", lambda_class_step=10.0,
         **options)
@@ -233,7 +237,7 @@ def test_kept_fraction_corrects_the_mask_level():
     """With masked forests, the kept fractions restore the weight level of the exact terms."""
     forests = catalogue()
     binning = Binning(np.arange(0, 61, 6.0), np.arange(0, 41, 8.0))
-    exact = auto_covariance_leading(forests, xi1d_table(forests), binning)
+    exact = auto_covariance_leading(forests, pixel_table(forests), binning)
     complete = run(forests, kept_fraction=False)
     kept = run(forests)
     total = exact["weights"].sum()
@@ -329,7 +333,7 @@ def test_mean_coverage_with_masks():
     coverage, excess = result["diagnostics"]["coverage_summary"]
     assert 0.9 < coverage < 1.0 and excess > 1.0
     assert result["weights"].sum() < complete["weights"].sum()
-    exact = auto_covariance_leading(forests, xi1d_table(forests),
+    exact = auto_covariance_leading(forests, pixel_table(forests),
                                     Binning(np.arange(0, 61, 6.0), np.arange(0, 41, 8.0)))
     total = exact["weights"].sum()
     assert (abs(result["weights"].sum() / total - 1)

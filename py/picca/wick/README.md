@@ -52,7 +52,7 @@ are excluded, as in `picca_xcf`.
 The covariance routines take a callable `covariance(f, f) -> S_f`. S_f is the covariance of the
 analysis pixels of forest f, including the noise and the continuum projection.
 
-**Default: pixel-grid table** (`PixelGridCovariance`, `picca.wick.pixel_covariance`):
+`PixelGridCovariance` (`picca.wick.pixel_covariance`) builds it from a pixel-grid table:
 
     S_f[i, j] = sqrt(V[n_i] V[n_j]) R[|n_i − n_j|],
 
@@ -64,22 +64,13 @@ the deltas they read and write it to `<out>-cf1d-pixel.fits`; `picca_wick_cf1d_p
 measures it separately (same reader options), for example once on the survey for runs restricted
 with `--region-pixels`, which would otherwise measure it on their own deltas only.
 
-**picca_cf1d table** (`Xi1DCovariance`, `--xi1d` with a `picca_cf1d` output):
+`picca_cf1d` tables are not accepted. Their log-wavelength bins alias the pixel lags of
+linear-λ deltas (one pixel lag falls in bin lag 1 or 2 depending on λ): on nevis-v0 the lag-1
+covariance was ~13% low, the 2-forest terms ~7% low and the factorized total variance 0.94 of
+the sub-sampling, against 1.01 with the pixel-grid table.
 
-    S_f[i, j] = sqrt(V[b_i] V[b_j]) R[|b_i − b_j|],
-
-with b the log-wavelength bin. With linear-λ pixels (DESI), one pixel lag falls in bin lags 1
-or 2 depending on λ: on nevis-v0 the lag-1 covariance is ~13% low, the 2-forest terms ~7% low,
-and the factorized total variance 0.94 of the sub-sampling (1.01 with the pixel-grid table).
-
-Requirements of the picca_cf1d table:
-- Compute the table from the same deltas, with the same rebin factor and projection.
-- Use a log-wavelength bin `--dll` no larger than the pixel spacing. Two pixels of one forest in
-  the same Xi1D bin are rejected. For DESI deltas rebinned by 3, the runs used
-  `--dll 1.625e-4` (3 × 5.42e-5).
-
-**Limitations, measured against a per-forest pixel-covariance model on a subset of forests.** This
-is a survey-averaged approximation, not the covariance of an individual forest:
+**Limitations of a survey-averaged table, measured with the earlier picca_cf1d table against a
+per-forest pixel-covariance model on a subset of forests.** This is a survey-averaged approximation, not the covariance of an individual forest:
 - it is wrong by factors of 2 to 30 for noisy forests (the median per-bin estimator variance is
   still 0.82–1.08 of the model; the inverse-weight diagonal 1/w gives 1.8–3.1);
 - most blocks are indefinite (6 of 8 tested), and the weighted aggregate has a minimum eigenvalue
@@ -90,7 +81,7 @@ is a survey-averaged approximation, not the covariance of an individual forest:
 subset this removed the negative modes. That is not a proof that the blocks are correct.
 
 The indefinite blocks propagate to the estimator covariance. On one DR2 Loa pixel at production
-binning (Xi1D blocks without reprojection), the cross covariance had λ_min/λ_max = −0.10 (3
+binning (picca_cf1d blocks without reprojection), the cross covariance had λ_min/λ_max = −0.10 (3
 negative eigenvalues out of 5000), while the auto covariance was positive definite
 (λ_min/λ_max = 5.8 × 10⁻⁴). With `--reproject`, the cross covariance became positive definite
 (λ_min/λ_max = 7.9 × 10⁻⁴). The variances fell by 2% (median ratio 0.981, 5–95% range
@@ -104,7 +95,6 @@ negative eigenvalues out of 5000), while the auto covariance was positive defini
 | `continuum_projection` | `projection_matrix`: weighted projector of the continuum modes (order 0 or 1) |
 | `pixel_pair_kernels` | numba kernels of the pair geometry and the exact contractions |
 | `exact_covariance` | `auto_covariance`, `cross_covariance`: exact terms on small patches; reference of the tests |
-| `xi1d_covariance` | `Xi1DCovariance` |
 | `pixel_covariance` | `PixelGridCovariance`, `measure_pixel_grid_covariance`, `same_forest_table` |
 | `catalogues` | `forests_from_deltas`, `quasars_from_objects`, `projection_orders`, `sky_order` |
 | `leading_terms/` | sparse pair kernels, `ForestCovarianceCache` (S_f built once, in memory or on disk), serial/MPI auto and cross drivers |
@@ -138,9 +128,9 @@ picca_export.py --data cf.fits.gz --dmat dmat.fits.gz --cov wick_cf.fits --out c
 
 **Use `--reproject`.** The measured deltas of each forest are projected with that forest's
 own weights, so the true pixel covariance has no power along its continuum modes. The
-survey-averaged Xi1D blocks do not satisfy this, and without reprojection the covariance can be
+survey-averaged blocks do not satisfy this, and without reprojection the covariance can be
 indefinite (see *Same-forest covariance*). Reprojection leaves blocks that already satisfy the
-constraint unchanged. It does not correct the other limitations of the Xi1D approximation. The
+constraint unchanged. It does not correct the other limitations of the survey-averaged approximation. The
 default is off, for reproducibility with earlier results; the tool prints a warning when it is off.
 
 The reader, cosmology and weight options are those of `picca_cf` / `picca_xcf`. Some of their
@@ -159,7 +149,7 @@ Output file:
   covariance-file`), `WE` and `VALID`. Empty bins have zero rows and columns.
 - HDU 2 `TERMS`: the separate terms.
 
-The headers record the options, the rebin factor, the Xi1D file and its SHA-256, and whether the
+The headers record the options, the rebin factor, the same-forest table file and its SHA-256, and whether the
 blocks were reprojected. Only per-correlation covariances are written. The auto–cross block of a
 joint covariance is not computed.
 
@@ -200,7 +190,7 @@ of this package.
    z_qso bin (`--z-class-step`, default 0.1), mask class and continuum-projection order.
    The representative first and last pixels are the means of the class members, on the
    common pixel grid. Forests without `z_qso` are classed by first and last wavelength
-   (`--lambda-class-step`, default 60 Å). The S blocks are the Xi1D blocks of the
+   (`--lambda-class-step`, default 60 Å). The S blocks are the same-forest blocks of the
    representative forests, as measured on projected deltas (default), or reprojected with
    the representative's projection (`--reproject`).
 3. **Angles.** Each pair is moved to the centre of its θ bin. The grid is hybrid: steps of
@@ -250,7 +240,7 @@ member has data.
   M_C[i, k] = Σ_{f∈C} w_f(i) w_f(k) / Σ_{f∈C} a_f² in place of w_i w_k (S block times
   M_C, unit numerator weights): exact for the second moments of the class at every
   separation, masks (1 − p within one mask, (1 − p)² far apart), forest ends (M_C = 0 for
-  pairs no member contains) and spread of the weight shapes included. The Xi1D
+  pairs no member contains) and spread of the weight shapes included. The
   correlation is set to 0 at lags longer than any forest (no measured pairs; M_C = 0).
 
 Means weighted by a_f and a_f² matter: unweighted means overweight the faint forests,
@@ -280,7 +270,7 @@ Mask models, with z_qso classes of 0.05:
 In all models the rms difference of the correlation coefficients is ≤ 0.001.
 
 Mean coverage and reprojection (linear amplitudes, z_qso classes of 0.1), each against the
-exact terms with the same Xi1D treatment:
+exact terms with the same treatment of the (picca_cf1d) same-forest table:
 
 | Model | Xi1D blocks | Level | Weights WE | First r⊥ / r∥ bin | Gen. eigenvalues, min / 1–99% / max | rms Δρ |
 |---|---|---|---|---|---|---|

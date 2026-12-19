@@ -158,3 +158,33 @@ def test_driver_measures_the_table_by_default(tmp_path):
     for name in ("VAR", "CORR", "NCORR"):
         assert_allclose(fitsio.read(cli, "PIXCOV")[name], fitsio.read(table, "PIXCOV")[name],
                         rtol=1e-12)
+
+
+@pytest.mark.parametrize("order", [0, 1])
+def test_reprojection(order):
+    """reproject=True gives P_f S_f P_fᵀ with the forest's own weights and order."""
+    from picca.wick import projection_matrix
+
+    forest, _ = gapped_forest()
+    plain = table([forest])(0, 0)
+    projected = PixelGridCovariance(
+        [forest], GRID, table().variance, table().correlation, np.ones(N_GRID, dtype=int),
+        np.ones(N_GRID, dtype=int), input_projected=True, reproject=True,
+        projection_orders=[order])(0, 0)
+    projection = projection_matrix(forest.log_lambda, forest.weight, order)
+    assert_allclose(projected, projection @ plain @ projection.T, rtol=1e-12, atol=1e-14)
+    with pytest.raises(ValueError, match="projection order"):
+        PixelGridCovariance([forest], GRID, table().variance, table().correlation,
+                            np.ones(N_GRID), np.ones(N_GRID), input_projected=True,
+                            reproject=True)
+
+
+def test_rejects_picca_cf1d_tables(tmp_path):
+    """A picca_cf1d table (HDU 1DCOR) is refused with a message naming the replacement."""
+    import fitsio
+
+    filename = tmp_path / "xi1d.fits"
+    fitsio.write(str(filename), np.zeros(3, dtype=[("v1d", "f8"), ("c1d", "f8")]),
+                 extname="1DCOR", header={"PROJ": True})
+    with pytest.raises(ValueError, match="picca_wick_cf1d_pixel.py"):
+        same_forest_table(filename, [])
