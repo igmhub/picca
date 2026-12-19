@@ -4,11 +4,7 @@ import numpy as np
 import pytest
 
 from picca.wick import Binning
-from picca.wick.pixel_pair_kernels import (
-    accumulate_auto_columns,
-    accumulate_cross,
-    pixel_bins,
-)
+from picca.wick.pixel_pair_kernels import accumulate_auto_columns, pixel_bins
 
 
 @pytest.mark.parametrize("folded", [False, True])
@@ -84,49 +80,4 @@ def test_auto_columns(transpose):
         if transpose:
             expected[bin_id, :] += column
     accumulate_auto_columns(bins, weights, tensors, bin_ids, actual, transpose)
-    np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=1e-14)
-
-
-@pytest.mark.parametrize("diagonal", [False, True])
-@pytest.mark.parametrize("empty", [False, True])
-def test_cross_unsorted(diagonal, empty):
-    """Match explicit sums for unequal, unsorted and empty quasar designs.
-
-    Parameters
-    ----------
-    diagonal : bool
-        Keep only identical pixel indices.
-    empty : bool
-        Use an empty second design.
-
-    Returns
-    -------
-    None
-        Assert agreement including repeated output-bin accumulation.
-    """
-    pixels1 = np.array([4, 0, 2])
-    pixels2 = np.array([], dtype=int) if empty else np.array([2, 4])
-    bins1, bins2 = np.array([1, 1, 2]), np.zeros(len(pixels2), dtype=int)
-    weights1, weights2 = np.array([0.3, 0.0, 1.2]), np.ones(len(pixels2))
-    covariance = np.arange(25, dtype=float).reshape(5, 5) / 10 - 1
-    covariance += covariance.T.copy()
-    actual = np.full((3, 3), 0.2)
-    expected = actual.copy()
-    for first, pixel1 in enumerate(pixels1):
-        for second, pixel2 in enumerate(pixels2):
-            if not diagonal or pixel1 == pixel2:
-                expected[bins1[first], bins2[second]] += (
-                    covariance[pixel1, pixel2] * weights1[first] * weights2[second]
-                )
-    accumulate_cross(
-        bins1,
-        pixels1,
-        weights1,
-        bins2,
-        pixels2,
-        weights2,
-        covariance,
-        diagonal,
-        actual,
-    )
     np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=1e-14)

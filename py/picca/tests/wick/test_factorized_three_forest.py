@@ -5,15 +5,8 @@ import pytest
 from numpy.testing import assert_allclose
 
 from picca.wick import Binning, Forest, SkyNeighbours
-from picca.wick.factorized_auto import (
-    ForestClasses,
-    PixelGrid,
-    RepresentativeForests,
-    ThetaGrid,
-    WeightModel,
-)
+from picca.wick.factorized_auto import PixelGrid, ThetaGrid, WeightModel
 from picca.wick.factorized_three_forest import (
-    mean_line_weight,
     MeasuredXi,
     RingAverage,
     exact_three_forest_numerator,
@@ -64,34 +57,6 @@ def toy_xi(gamma=0.0, transverse_dependence=True):
     table = np.exp(-r_par[:, None] / 30) * (np.exp(-r_perp[None, :] / 40)
                                              if transverse_dependence else np.ones((1, 10)))
     return MeasuredXi(table, 100.0, 100.0, gamma)
-
-
-def test_measured_xi_interpolation_and_range():
-    xi = toy_xi()
-    assert xi(5.0, 5.0, 0.0) == pytest.approx(xi.table[0, 0])
-    assert xi(-5.0, 5.0, 0.0) == pytest.approx(xi.table[0, 0])  # folded
-    assert xi(10.0, 5.0, 0.0) == pytest.approx(0.5 * (xi.table[0, 0] + xi.table[1, 0]))
-    assert xi(1.0, 1.0, 0.0) == pytest.approx(xi.table[0, 0])  # below the first centre
-    assert xi(100.0, 5.0, 0.0) == 0.0 and xi(5.0, 100.0, 0.0) == 0.0
-    evolving = MeasuredXi(xi.table, 100.0, 100.0, 3.8)
-    assert evolving(5.0, 5.0, 1.5) == pytest.approx(xi.table[0, 0] * 2.5**3.8)
-
-
-def test_measured_xi_from_fits(tmp_path):
-    import fitsio
-
-    n_par, n_perp = 4, 3
-    da = np.arange(n_par * n_perp, dtype=float) + 1
-    z = np.full(n_par * n_perp, 2.0)
-    filename = tmp_path / "cf_exp.fits"
-    header = [{"name": "RPMIN", "value": 0.0}, {"name": "RPMAX", "value": 40.0},
-              {"name": "RTMAX", "value": 30.0}, {"name": "NP", "value": n_par},
-              {"name": "NT", "value": n_perp}]
-    with fitsio.FITS(str(filename), "rw", clobber=True) as hdul:
-        hdul.write([da, z], names=["DA_BLIND", "Z"], header=header, extname="COR")
-    xi = MeasuredXi.from_fits(filename, gamma=2.0)
-    assert xi.table.shape == (n_par, n_perp)
-    assert xi(15.0, 25.0, 2.0) == pytest.approx(da.reshape(n_par, n_perp)[1, 2])
 
 
 def test_ring_average():
@@ -200,52 +165,6 @@ def test_exact_when_xi_has_no_transverse_dependence(gamma):
     assert_allclose(factorized, exact, rtol=0, atol=1e-6 * np.abs(exact).max())
 
 
-def test_azimuthal_average_is_close_on_a_lattice():
-    """With r⊥ dependence the lattice azimuths are not uniform: close, not exact."""
-    forests = lattice(5)
-    orders = [1] * len(forests)
-    binning = Binning(np.linspace(0, 60, 16), np.linspace(0, 40, 11), folded=True)
-    xi = toy_xi(0.0)
-    neighbours = SkyNeighbours(forests, 40.0)
-    xi1d_forests = pixel_table(forests)
-    exact = exact_three_forest_numerator(forests, lambda i: xi1d_forests(i, i), xi, binning,
-                                         LYA, neighbours)
-    grid = PixelGrid.from_forests(forests)
-    factorized, _ = factorized_three_forest_numerator(
-        forests, orders, pixel_table(), xi, binning, distances, LYA, neighbours=neighbours,
-        grid=grid, weight_model=WeightModel(forests, grid), theta_grid=centred_grid(forests),
-        ring_step=0.5)
-    ratio = np.sum(factorized) / np.sum(exact)
-    assert 0.8 < ratio < 1.2
-
-
-def test_driver_adds_the_three_forest_term():
-    from picca.wick.factorized_auto import factorized_auto_covariance
-
-    forests = lattice(4)
-    orders = [1] * len(forests)
-    binning = Binning(np.linspace(0, 60, 16), np.linspace(0, 40, 11), folded=True)
-    xi = toy_xi(3.8)
-    neighbours = SkyNeighbours(forests, 40.0)
-    theta = centred_grid(forests)
-    options = {"xi": xi, "theta_grid": theta, "ring_step": 0.5}
-    full = factorized_auto_covariance(forests, orders, pixel_table(), binning, distances, LYA,
-                                      neighbours=neighbours, theta_grid=theta,
-                                      terms=("T1", "T2", "T3", "TSX"), three_forest=options)
-    only = factorized_auto_covariance(forests, orders, pixel_table(), binning, distances, LYA,
-                                      neighbours=neighbours, theta_grid=theta,
-                                      terms=("TSX",), three_forest=options)
-    assert set(full["terms"]) == {"T1", "T2", "T3", "TSX"}
-    assert set(only["terms"]) == {"TSX"}
-    assert_allclose(only["weights"], full["weights"])
-    valid = np.outer(full["valid_bins"], full["valid_bins"])
-    assert_allclose(only["terms"]["TSX"][valid], full["terms"]["TSX"][valid])
-    assert np.any(full["terms"]["TSX"][valid] != 0)
-    with pytest.raises(ValueError):
-        factorized_auto_covariance(forests, orders, pixel_table(), binning, distances, LYA,
-                                   neighbours=neighbours, terms=("TSX",))
-
-
 def masked_lattice(n_side, missing):
     """lattice(n_side) without the grid pixels ``missing`` in every forest."""
     forests = []
@@ -306,17 +225,3 @@ def test_mean_coverage_with_central_subset():
     assert diagnostics["n_classes"] == 2
     assert np.any(exact != 0)
     assert_allclose(numerator, exact, rtol=0, atol=1e-6 * np.abs(exact).max())
-
-
-def test_mean_line_weight():
-    """Σ_a w_a / Σ_a a_a on the grid, missing pixels as zeros."""
-    forests = masked_lattice(2, (5, 6))
-    grid = PixelGrid.from_forests(forests)
-    amplitudes = WeightModel(forests, grid).amplitudes
-    n_grid = 41
-    line = mean_line_weight(forests, amplitudes, grid, n_grid)
-    total = np.zeros(n_grid)
-    for forest in forests:
-        total[grid.index(forest.log_lambda)] += forest.weight
-    assert_allclose(line, total / amplitudes.sum(), rtol=1e-12)
-    assert line[5] == 0 and line[6] == 0

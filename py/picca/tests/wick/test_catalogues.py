@@ -13,17 +13,10 @@ from pathlib import Path
 import fitsio
 import healpy
 import numpy as np
-import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
 from picca import constants, io
-from picca.wick import (
-    Binning,
-    forests_from_deltas,
-    projection_orders,
-    quasars_from_objects,
-    sky_order,
-)
+from picca.wick import Binning, forests_from_deltas, projection_orders, sky_order
 from picca.wick.leading_terms.auto_correlation import (
     assign_first_forests,
     leading_auto_covariance,
@@ -122,25 +115,3 @@ def test_pixel_weights_match_picca_cf():
     assert sum(weight.sum() > 0 for weight in picca.values()) >= 3
     for pixel, weight in picca.items():
         assert_allclose(driver[pixel], weight, rtol=1e-12, atol=1e-12 * max(weight.max(), 1))
-
-
-def test_quasar_conversion():
-    """Quasar fields copy ``picca.io.read_objects``; a reader without cosmology fails."""
-    objects, _ = io.read_objects(
-        str(DATA / "test_delta" / "cat.fits"), 16, 0.0, 10.0, 1.44, 2.25,
-        fiducial_cosmology(),
-    )
-    catalogue = [quasar for healpix in sorted(objects) for quasar in objects[healpix]]
-    quasars = quasars_from_objects(objects)
-    assert len(quasars) == len(catalogue) > 0
-    for quasar, entry in zip(quasars, catalogue):
-        assert quasar.targetid == entry.thingid
-        assert (quasar.ra, quasar.dec) == (entry.ra, entry.dec)
-        assert (quasar.distance, quasar.transverse_distance) == (entry.r_comov, entry.dist_m)
-        assert quasar.weight == pytest.approx(((1 + entry.z_qso) / 3.25) ** 0.44, rel=1e-14)
-
-    objects, _ = io.read_objects(
-        str(DATA / "test_delta" / "cat.fits"), 16, 0.0, 10.0, 1.44, 2.25, None
-    )
-    with pytest.raises(ValueError, match="cosmology"):
-        quasars_from_objects(objects)

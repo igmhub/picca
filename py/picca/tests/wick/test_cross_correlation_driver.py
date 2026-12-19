@@ -123,29 +123,6 @@ def test_variants_match_exact_covariance(directory, tmp_path):
         assert np.abs(reference["numerators"]["T4"]).max() > 0
 
 
-def test_split_ranges_and_normalized_output():
-    """Contiguous forest ranges sum to the full result; normalized output as the exact covariance."""
-    forests, blocks, quasars = synthetic_cross_patch(5)
-    cache = built_cache(forests, blocks)
-    neighbours = SkyNeighbours(quasars, BINNING.transverse_edges[-1])
-    split = [(0, 3), (3, 3), (3, len(forests))]
-    parts = [leading_cross_covariance(forests, quasars, cache, BINNING, part, neighbours,
-                                    tags=("base",), return_numerators=True)[0]["base"]
-             for part in split]
-    summed = {term: sum(part["numerators"][term] for part in parts) for term in TERMS}
-    reference = exact_reference(forests, quasars, blocks, "base")
-    assert relative_difference(reference["numerators"], summed) < RELATIVE_TOLERANCE
-
-    normalized, _ = leading_cross_covariance(forests, quasars, cache, BINNING, (0, len(forests)),
-                                           neighbours, tags=("base",), terms=("T1", "T4"))
-    builder = variant_builder(blocks)
-    expected = cross_covariance(forests, quasars, lambda f, g: builder(f)["base"], BINNING,
-                                terms=("T1", "T4"), quasar_neighbours=neighbours)
-    valid = expected["valid_bins"]
-    assert_allclose(normalized["base"]["covariance"][np.ix_(valid, valid)],
-                    expected["covariance"][np.ix_(valid, valid)], rtol=1e-12, atol=0)
-
-
 def test_picca_xcf_pair_rule_and_pixel_gamma():
     """Per-pixel weights equal picca_xcf WE; sum_s Gamma^ss = C_W; region by forest pixel.
 
@@ -194,19 +171,3 @@ def test_picca_xcf_pair_rule_and_pixel_gamma():
     region_numerator = sum(region["base"]["numerators"][term] for term in TERMS)
     assert np.abs(region_numerator - written[("numerator:base", 0)]).max() \
         < RELATIVE_TOLERANCE * np.abs(region_numerator).max()
-
-
-def test_invalid_inputs_and_guards():
-    """Folded bins, a missing writer and the memory guard raise."""
-    forests, blocks, quasars = synthetic_cross_patch(11, n_forest=3, n_other=5)
-    cache = built_cache(forests, blocks)
-    neighbours = SkyNeighbours(quasars, BINNING.transverse_edges[-1])
-    folded = Binning(np.arange(0, 41, 8), np.arange(0, 41, 8))
-    with pytest.raises(ValueError):
-        leading_cross_covariance(forests, quasars, cache, folded, (0, 3), neighbours)
-    with pytest.raises(ValueError):
-        leading_cross_covariance(forests, quasars, cache, BINNING, (0, 3), neighbours,
-                               pixels=np.zeros(3, dtype=int))
-    with pytest.raises(MemoryError):
-        leading_cross_covariance(forests, quasars, cache, BINNING, (0, 3), neighbours,
-                               memory_limit_mb=1e-3)

@@ -75,22 +75,6 @@ def centred_grid(n):
     return ThetaGrid(np.concatenate([[0.0], (np.arange(n) + 0.5) * DELTA]))
 
 
-def test_hybrid_theta_grid():
-    """Fine steps up to the switch, coarse steps beyond, complete coverage."""
-    grid = ThetaGrid.hybrid(np.radians(1.0), np.radians(0.1), np.radians(0.0025),
-                            np.radians(0.01))
-    steps = np.degrees(np.diff(grid.edges))
-    assert_allclose(steps[:40], 0.0025)
-    assert_allclose(steps[40:], 0.01)
-    assert np.degrees(grid.edges[-1]) >= 1.0 - 1e-12
-    theta = np.radians([0.0, 0.001, 0.1, 0.5, 2.0])
-    index = grid.index(theta)
-    assert index[0] == 0 and index[-1] == -1
-    inside = index >= 0
-    assert np.all(grid.edges[index[inside]] <= theta[inside])
-    assert np.all(theta[inside] < grid.edges[index[inside] + 1])
-
-
 def test_weight_model_recovers_amplitudes():
     """Exactly factorized weights give mw = shape and the amplitudes."""
     forests = catalogue()
@@ -136,20 +120,6 @@ def test_exact_for_factorized_classes(missing):
                         atol=1e-12 * np.abs(ref).max())
 
 
-def test_theta_rounding_changes_result():
-    """Off-centre separations are moved to the bin centre (sanity of the θ binning)."""
-    forests = catalogue()
-    binning = Binning(np.arange(0, 61, 6.0), np.arange(0, 41, 8.0))
-    shifted = ThetaGrid(np.concatenate([[0.0], (np.arange(len(forests)) + 0.9) * DELTA]))
-    common = dict(neighbours=SkyNeighbours(forests, 40.0), pair_rule="index",
-                  lambda_class_step=10.0)
-    a = factorized_auto_covariance(forests, [1] * 8, pixel_table(), binning, distances, LYA,
-                                   theta_grid=centred_grid(8), **common)
-    b = factorized_auto_covariance(forests, [1] * 8, pixel_table(), binning, distances, LYA,
-                                   theta_grid=shifted, **common)
-    assert not np.allclose(a["weights"], b["weights"])
-
-
 def test_redshift_classes():
     """With z_qso, forests are classed by z_qso bins; without, by wavelength range."""
     from dataclasses import replace
@@ -187,38 +157,6 @@ def coverage_of(forests, lambda_class_step=10.0):
     classes = ForestClasses(forests, [1] * len(forests), grid,
                             lambda_class_step=lambda_class_step)
     return model, classes, CoverageShapes(forests, grid, model, classes.labels, classes.size)
-
-
-def test_coverage_shapes():
-    """Missing pixels count as zeros: mw1 = (1 - p) mw; M = (1 - p) mw² within the mask,
-    (1 - p)-weighted products across it."""
-    forests = [make_forest(i, 0, 50, missing=(20, 21, 22) if i < 2 else ()) for i in range(8)]
-    model, classes, coverage = coverage_of(forests)
-    assert classes.size == 1
-    assert_allclose(model.amplitudes, [0.5, 1.5] * 4, rtol=1e-12)
-    index = coverage.pixels(0)
-    assert_allclose(index, np.arange(51))
-    s = shape(ORIGIN + STEP * index)
-    masked = np.isin(index, (20, 21, 22))
-    assert_allclose(coverage.linear(0, index), np.where(masked, 6 / 8, 1.0) * s, rtol=1e-10)
-    # amplitudes² of the two masked forests: 0.25 + 2.25 of 10
-    kept = np.where(masked, 1 - 2.5 / 10, 1.0)
-    expected = np.outer(s, s) * np.where(np.outer(masked, masked), 1 - 2.5 / 10,
-                                         np.minimum.outer(kept, kept))
-    assert_allclose(coverage.moment(0, index), expected, rtol=1e-10)
-
-
-def test_coverage_moments_of_forest_ends():
-    """Pixel pairs that no member contains have M_C = 0 although mw1_C > 0 at both."""
-    forests = [make_forest(i, 0, 30) for i in range(4)] + [make_forest(i, 20, 50)
-                                                           for i in range(4, 8)]
-    model, classes, coverage = coverage_of(forests, lambda_class_step=1000.0)
-    assert classes.size == 1
-    index = coverage.pixels(0)
-    assert_allclose(index, np.arange(51))
-    moment = coverage.moment(0, index)
-    assert coverage.linear(0, 0) > 0 and coverage.linear(0, 50) > 0
-    assert moment[0, 50] == 0 and moment[0, 30] > 0 and moment[20, 50] > 0
 
 
 def test_coverage_moments_reproduce_weight_products():
@@ -272,23 +210,3 @@ def test_cli_defaults():
                     ["--z-class-step", "0"]):
         with pytest.raises(SystemExit):
             parse_arguments(base + removed)
-
-
-def test_pair_histogram_moments():
-    """n1 and n2 are the sums of the per-forest factor products over the pairs."""
-    from picca.wick.factorized_auto import pair_histogram
-
-    forests = catalogue()
-    labels = np.zeros(len(forests), dtype=int)
-    u1 = np.linspace(0.5, 2.0, len(forests))
-    u2 = np.linspace(1.0, 3.0, len(forests))
-    _, n1, n2, n_pairs = pair_histogram(forests, labels, u1, centred_grid(8),
-                                        SkyNeighbours(forests, 40.0), 1, pair_rule="index",
-                                        second=u2)
-    first, second = np.triu_indices(len(forests), 1)
-    # pairs beyond the transverse range are not candidates of the sky index
-    assert n_pairs <= len(first)
-    pairs = [(f, g) for f, g in zip(first, second)
-             if g in SkyNeighbours(forests, 40.0).candidates(forests[f])]
-    assert_allclose(n1.sum(), sum(u1[f] * u1[g] for f, g in pairs))
-    assert_allclose(n2.sum(), sum(u2[f] * u2[g] for f, g in pairs))

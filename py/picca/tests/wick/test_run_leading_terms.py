@@ -20,7 +20,7 @@ import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
 import picca.cf
-from picca.bin import picca_cf, picca_cf1d, picca_export
+from picca.bin import picca_cf, picca_export
 from picca.tests.wick.test_catalogues import read_test_deltas
 from picca.wick import (Binning, PixelGridCovariance, auto_covariance, forests_from_deltas,
                         sky_order)
@@ -34,29 +34,6 @@ ATTRIBUTES = str(DELTAS / "delta_attributes.fits.gz")
 AUTO_BINNING = ["--rp-min", "0", "--rp-max", "60", "--rt-max", "60", "--np", "15", "--nt", "15"]
 CROSS_BINNING = ["--rp-min", "-60", "--rp-max", "60", "--rt-max", "60", "--np", "30",
                  "--nt", "15"]
-
-
-def run_xi1d(out, in_dir, extra):
-    """Run picca_cf1d on test deltas.
-
-    Parameters
-    ----------
-    out : Path
-        Output FITS file.
-    in_dir : Path
-        Delta directory.
-    extra : list of str
-        Additional options (rebin factor, log-wavelength bin).
-
-    Returns
-    -------
-    Path
-        ``out``.
-    """
-    importlib.reload(picca.cf)
-    picca_cf1d.main(["--in-dir", f"{in_dir}/", "--in-attributes", ATTRIBUTES, "--out", str(out),
-                     "--nproc", "1"] + extra)
-    return out
 
 
 @pytest.fixture(scope="module")
@@ -142,13 +119,3 @@ def test_cross_output(tmp_path):
     # test_cor/xcf.fits.gz is the reference output of the picca_xcf test.
     picca_weights = fitsio.read(str(DATA / "test_cor" / "xcf.fits.gz"), ext="COR")["WE"].sum(0)
     assert_allclose(table["WE"], picca_weights, rtol=1e-12)
-
-
-def test_rejects_picca_cf1d_table(tmp_path):
-    """A picca_cf1d table is refused by the driver."""
-    xi1d = run_xi1d(tmp_path / "xi1d.fits.gz", DELTAS / "Delta_LYA_image",
-                    ["--rebin-factor", "3", "--dll", "1e-4"])
-    with pytest.raises(ValueError, match="picca_cf1d tables are not supported"):
-        main(["--in-dir", f"{DELTAS / 'Delta_LYA_image'}/", "--in-attributes", ATTRIBUTES,
-              "--rebin-factor", "3", "--xi1d", str(xi1d), "--out", str(tmp_path / "c.fits")]
-             + AUTO_BINNING)

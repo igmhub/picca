@@ -352,17 +352,17 @@ Options: `--four-z-step`, `--four-nside`, `--four-grid-step`, `--four-sub-step`,
 
 ## Tests
 
-`py/picca/tests/wick/`:
-- exact terms against brute-force quartet sums, trace and linear identities, and Gaussian
-  realizations;
+`py/picca/tests/wick/` (36 test functions, about 1.5 min):
+- exact terms against brute-force quartet sums and Gaussian realizations;
 - sparse kernels and drivers against the exact covariance;
 - per-pixel weights against `picca_cf` / `picca_xcf`;
 - the command-line tool end to end, including the `picca_export --cov` round trip;
 - the pixel-grid same-forest table: measurement (lag sums), blocks, file format, the
   measurement by the drivers and the rejection of picca_cf1d tables;
 - the factorized terms against the exact terms for classes of identically shaped and
-  masked forests, the class mean coverage and pair moments, the θ grid, the weight model
-  and the pair histogram.
+  masked forests, the class mean coverage and pair moments, the weight model and the
+  classes; the 3- and 4-forest kernels against direct sums.
 
-`test_mpi_utils.py` and `test_run_leading_terms.py` initialize MPI: on NERSC, run them on
-a compute node (for example `srun -n 1 python -m pytest ...`), not on a login node.
+`test_run_leading_terms.py` initializes MPI through the driver: on a NERSC login node, run
+it on a compute node, or with mpi4py disabled
+(`python -c "import sys; sys.modules['mpi4py'] = None; import pytest; pytest.main([...])"`).

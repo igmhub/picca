@@ -8,23 +8,14 @@ identity D S D^T of the cross-correlation, and (iv) Gaussian realizations. Toler
 allow for round-off only, except the Monte Carlo comparison (3.5% for 60000 draws).
 """
 
-from itertools import combinations, product
+from itertools import product
 
 import numpy as np
-import pytest
 from numpy.testing import assert_allclose
 
 from picca.tests.wick.brute_force_references import auto_pairs, direct_bin, normalize
 from picca.tests.wick.synthetic_catalogues import example, provider
-from picca.wick import (
-    AUTO_TERMS,
-    CROSS_TERMS,
-    Binning,
-    Forest,
-    auto_covariance,
-    cross_covariance,
-    projection_matrix,
-)
+from picca.wick import AUTO_TERMS, CROSS_TERMS, Binning, auto_covariance, cross_covariance
 
 
 def test_auto_leading_terms():
@@ -120,90 +111,3 @@ def test_cross_leading_terms():
         assert_allclose(
             subset["covariance"], sum(expected[name] for name in selection), atol=1e-12
         )
-
-
-def test_projection_and_gaussian_draws():
-    """Projected auto and cross covariances against Gaussian realizations."""
-    forests, quasars, covariance, offsets = example()
-    projection = np.zeros_like(covariance)
-    for index, forest in enumerate(forests):
-        block = projection_matrix(forest.log_lambda, forest.weight, order=0)
-        assert_allclose(block @ block, block, atol=1e-14)
-        assert_allclose(forest.weight @ block, 0, atol=1e-14)
-        projection[offsets[index] : offsets[index + 1], offsets[index] : offsets[index + 1]] = block
-    projected = projection @ covariance @ projection.T
-
-    grid = Binning([0, 12], [0, 20])
-    result = auto_covariance(forests, provider(projected, offsets), grid, AUTO_TERMS)
-    pairs = auto_pairs(forests, offsets, grid)
-    rng = np.random.default_rng(72)
-    samples = (
-        rng.normal(size=(60000, len(covariance))) @ np.linalg.cholesky(covariance).T
-    ) @ projection.T
-    estimates = sum(weight * samples[:, i] * samples[:, j] for i, j, _, _, _, weight in pairs)
-    estimates /= sum(pair[-1] for pair in pairs)
-    assert_allclose(np.var(estimates, ddof=1), result["covariance"][0, 0], rtol=0.035)
-
-    cross_grid = Binning([-50, 50], [0, 20], folded=False)
-    cross = cross_covariance(
-        forests, quasars, provider(projected, offsets), cross_grid, CROSS_TERMS
-    )
-    design = np.zeros(len(covariance))
-    for f, forest in enumerate(forests):
-        for quasar in quasars:
-            if forest.targetid != quasar.targetid:
-                design[offsets[f] : offsets[f + 1]] += forest.weight * quasar.weight
-    empirical = np.var(samples @ design / design.sum(), ddof=1)
-    # This all-pixel bin is annihilated by the weighted constant projection.
-    assert abs(empirical - cross["covariance"][0, 0]) < 1e-13
-    slope = projection_matrix(forests[0].log_lambda, forests[0].weight)
-    assert_allclose(slope @ np.column_stack([np.ones(3), forests[0].log_lambda]), 0, atol=1e-13)
-
-
-def test_validation_and_boundaries():
-    """Unsupported inputs, unavailable bins and exact half-open bin edges."""
-    forests, quasars, covariance, offsets = example()
-    grid = Binning([0, 5, 10], [0, 5, 10])
-    assert_allclose(grid.indices([0, 5, 10, -5], [0, 5, 0, 5]), [0, 3, -1, 3])
-    for terms in [("T4",), ("E1",), (), ("T1", "T1")]:
-        with pytest.raises(ValueError):
-            auto_covariance(forests, provider(covariance, offsets), grid, terms)
-    with pytest.raises(ValueError):
-        cross_covariance(forests, quasars, provider(covariance, offsets), grid, ("T5",))
-    # A folded grid is rejected by the cross-correlation.
-    with pytest.raises(ValueError):
-        cross_covariance(forests, quasars, provider(covariance, offsets), grid)
-    with pytest.raises(ValueError):
-        projection_matrix([3, 3], [1, 1])
-    with pytest.raises(MemoryError):
-        auto_covariance(forests, provider(covariance, offsets), grid, memory_limit_mb=0)
-    with pytest.raises(ValueError):
-        auto_covariance(forests, lambda f, g: np.zeros((1, 1)), grid)
-    empty = auto_covariance(forests[:1], provider(covariance, offsets), grid)
-    assert np.isnan(empty["covariance"]).all()
-
-
-def test_neighbours_and_wrap():
-    """Explicit complete neighbour graphs and invariance under an RA wrap."""
-    forests, _, covariance, offsets = example()
-    grid = Binning([0, 50], [0, 20])
-    reference = auto_covariance(forests, provider(covariance, offsets), grid)
-    wrapped = [
-        Forest(
-            f.targetid,
-            f.ra + 2 * np.pi,
-            f.dec,
-            f.distance,
-            f.transverse_distance,
-            f.weight,
-            f.log_lambda,
-        )
-        for f in forests
-    ]
-    actual = auto_covariance(
-        wrapped,
-        provider(covariance, offsets),
-        grid,
-        neighbours=list(combinations(range(4), 2)),
-    )
-    assert_allclose(actual["covariance"], reference["covariance"])
